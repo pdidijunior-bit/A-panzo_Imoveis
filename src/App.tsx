@@ -347,6 +347,34 @@ function MainContent({
                   </div>
                 ))}
               </div>
+            ) : properties.length === 0 ? (
+              <div className="text-center py-16 bg-white rounded-3xl border border-slate-200 p-8 shadow-xs">
+                <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto mb-4">
+                  <Building className="w-8 h-8" />
+                </div>
+                <h3 className="font-brand-display text-xl font-bold text-slate-900">
+                  Novos Imóveis a Serem Adicionados
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto mt-2 leading-relaxed">
+                  O nosso catálogo está pronto e a nossa equipa está a preparar novas oportunidades exclusivas em Angola. Deseja vender, arrendar ou angariar imóveis? Fale connosco ou cadastre-se como parceiro!
+                </p>
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                  <a
+                    href={`https://wa.me/${(settings.whatsapp || '+244925883080').replace(/[^0-9]/g, '')}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
+                  >
+                    <span>Falar no WhatsApp</span>
+                  </a>
+                  <button
+                    onClick={() => setActiveView('partners')}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold transition-all shadow-xs cursor-pointer"
+                  >
+                    <span>Área de Parceiros B12</span>
+                  </button>
+                </div>
+              </div>
             ) : sortedProperties.length === 0 ? (
               <div className="text-center py-16 bg-white rounded-3xl border border-slate-200 p-8 shadow-xs">
                 <div className="w-16 h-16 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto mb-4">

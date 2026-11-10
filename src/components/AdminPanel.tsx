@@ -1072,13 +1072,41 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </p>
               </div>
 
-              <button
-                onClick={handleOpenNewProperty}
-                className="inline-flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-extrabold text-xs uppercase tracking-wider py-3 px-5 rounded-xl transition-all shadow-md"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Publicar Novo Imóvel</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => dbService.exportDatabaseBackup()}
+                  className="inline-flex items-center justify-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all border border-slate-200 cursor-pointer"
+                  title="Baixar backup completo de todos os dados do site em JSON"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Backup (.json)</span>
+                </button>
+
+                {properties.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm('Tem a certeza que deseja limpar/resetar todos os imóveis do catálogo?')) {
+                        dbService.resetAllProperties();
+                      }
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all border border-rose-200 cursor-pointer"
+                    title="Resetar catálogo de imóveis"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                    <span>Resetar Imóveis</span>
+                  </button>
+                )}
+
+                <button
+                  onClick={handleOpenNewProperty}
+                  className="inline-flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-extrabold text-xs uppercase tracking-wider py-2.5 sm:py-3 px-4 sm:px-5 rounded-xl transition-all shadow-md cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Publicar Novo Imóvel</span>
+                </button>
+              </div>
             </div>
 
             {/* Properties List */}
@@ -1088,18 +1116,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <Building className="w-7 h-7" />
                 </div>
                 <h3 className="font-bold text-slate-800 text-base">
-                  Nenhum imóvel publicado ainda
+                  Nenhum imóvel publicado ainda (Catálogo Resetado)
                 </h3>
                 <p className="text-xs text-slate-500 max-w-md mx-auto mt-1 mb-5">
-                  O catálogo está pronto para preenchimento real. Clique no botão abaixo para adicionar a primeira casa, vivenda, terreno ou apartamento.
+                  O catálogo está completamente limpo e pronto para preenchimento real. Adicione o seu primeiro imóvel ou carregue exemplos se desejar testar a visualização.
                 </p>
-                <button
-                  onClick={handleOpenNewProperty}
-                  className="inline-flex items-center gap-2 bg-slate-950 text-amber-400 text-xs font-bold py-2.5 px-4 rounded-xl hover:bg-slate-900 transition-all"
-                >
-                  <Plus className="w-4 h-4" />
-                  Publicar Primeiro Imóvel
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    onClick={handleOpenNewProperty}
+                    className="inline-flex items-center gap-2 bg-slate-950 text-amber-400 text-xs font-bold py-2.5 px-4 rounded-xl hover:bg-slate-900 transition-all cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Publicar Primeiro Imóvel
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm('Deseja carregar 2 imóveis de demonstração para testar o catálogo?')) {
+                        dbService.loadDemoProperties();
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 bg-slate-100 text-slate-700 hover:bg-slate-200 text-xs font-bold py-2.5 px-4 rounded-xl transition-all border border-slate-200 cursor-pointer"
+                  >
+                    <Building className="w-3.5 h-3.5 text-slate-500" />
+                    Carregar Exemplos de Teste (Opcional)
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -2071,7 +2114,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 mt-1">
-                      Armazenamento e gestão em tempo real de todas as empresas e corretores cadastrados no portal B12 com sincronização direta na Neon Tech.
+                      Armazenamento e gestão em tempo real de todas as empresas e corretores cadastrados no portal B12 com base de dados de alto desempenho e exportação Excel.
                     </p>
                   </div>
                 </div>
@@ -2413,7 +2456,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         Total de Registos: {filteredSortedPartners.length} parceiros
                       </td>
                       <td colSpan={5} className="py-3 px-4 border-r border-slate-200 text-slate-500">
-                        Sincronização Neon Postgres ativa • Todos os cadastros da Área B12 são consolidados automaticamente nesta folha.
+                        Sincronização de Alta Performance Ativa • Todos os cadastros da Área B12 são consolidados automaticamente nesta folha.
                       </td>
                       <td className="py-3 px-3 text-center border-r border-slate-200 font-mono text-emerald-900">
                         {filteredSortedPartners.reduce((acc, p) => acc + getPartnerPropertyCount(p), 0)} imóveis
@@ -2818,7 +2861,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <label className="font-bold uppercase text-slate-700 block text-xs">
-                      Vídeo do Imóvel (Neon Tech Otimizado)
+                      Vídeo do Imóvel (Otimizado)
                     </label>
                     <p className="text-[11px] text-slate-500">
                       Cole o link do YouTube / Vimeo ou envie um clipe curto da sua galeria.
@@ -2861,7 +2904,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 placeholder:text-slate-400 font-mono"
                   />
                   <p className="text-[10px] text-slate-500 mt-1">
-                    Dica Neon Free: Links do YouTube/Shorts/Vimeo não ocupam limite da base de dados e reproduzem instantaneamente para todos os visitantes.
+                    Dica: Links do YouTube/Shorts/Vimeo não ocupam espaço na base de dados e reproduzem instantaneamente em alta resolução.
                   </p>
                 </div>
 
