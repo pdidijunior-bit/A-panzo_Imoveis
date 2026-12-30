@@ -4,6 +4,7 @@
  *
  * Uso (NUNCA coloque credenciais ou UIDs diretamente neste ficheiro):
  *   FIREBASE_PROJECT_ID=... \
+ *   FIREBASE_DATABASE_ID=... \
  *   FIREBASE_CLIENT_EMAIL=... \
  *   FIREBASE_PRIVATE_KEY="..." \
  *   node scripts/bootstrap-admin.mjs --uid <FIREBASE_AUTH_UID> --level super
@@ -64,6 +65,7 @@ async function getAccessToken(clientEmail, privateKey) {
 async function main() {
   const { uid, level = 'super' } = parseArgs(process.argv.slice(2));
   const projectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+  const databaseId = (process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID || '(default)').trim();
   const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
   const privateKey = (process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n').trim();
 
@@ -108,7 +110,7 @@ async function main() {
   const fsRes = await fetch(
     `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
       projectId
-    )}/databases/(default)/documents/admins/${encodeURIComponent(uid)}`,
+    )}/databases/${encodeURIComponent(databaseId)}/documents/admins/${encodeURIComponent(uid)}`,
     {
       method: 'PATCH',
       headers: {

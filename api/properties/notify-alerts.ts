@@ -3,6 +3,7 @@ import {
   applyCorsHeaders,
   encodeFirestoreFields,
   getFirebaseProjectId,
+  getFirestoreDatabaseId,
   getFirestoreDocFields,
   getGoogleAccessToken,
   isAnyAdminUser,
@@ -28,6 +29,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const projectId = getFirebaseProjectId();
+    const databaseId = getFirestoreDatabaseId();
     const accessToken = await getGoogleAccessToken();
     const property = await getFirestoreDocFields(`properties/${encodeURIComponent(propertyId)}`);
     if (!property) {
@@ -45,7 +47,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const queryRes = await fetch(
       `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
         projectId
-      )}/databases/(default)/documents:runQuery`,
+      )}/databases/${encodeURIComponent(databaseId)}/documents:runQuery`,
       {
         method: 'POST',
         headers: {
@@ -136,7 +138,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       await fetch(
         `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
           projectId
-        )}/databases/(default)/documents/users/${encodeURIComponent(
+        )}/databases/${encodeURIComponent(databaseId)}/documents/users/${encodeURIComponent(
           alertUserId
         )}/notifications/${encodeURIComponent(notifId)}`,
         {

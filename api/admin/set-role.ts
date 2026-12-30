@@ -3,6 +3,7 @@ import {
   applyCorsHeaders,
   encodeFirestoreFields,
   getFirebaseProjectId,
+  getFirestoreDatabaseId,
   getGoogleAccessToken,
   isSuperAdminUser,
   readJsonBody,
@@ -36,6 +37,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const projectId = getFirebaseProjectId();
+    const databaseId = getFirestoreDatabaseId();
     const accessToken = await getGoogleAccessToken();
     const nowIso = new Date().toISOString();
 
@@ -94,7 +96,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       await fetch(
         `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
           projectId
-        )}/databases/(default)/documents/partners/${encodeURIComponent(
+        )}/databases/${encodeURIComponent(databaseId)}/documents/partners/${encodeURIComponent(
           body.targetUid
         )}?updateMask.fieldPaths=status&updateMask.fieldPaths=verified&updateMask.fieldPaths=updatedAt&updateMask.fieldPaths=rejectionReason`,
         {
@@ -128,7 +130,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         await fetch(
           `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
             projectId
-          )}/databases/(default)/documents/admins/${encodeURIComponent(body.targetUid)}`,
+          )}/databases/${encodeURIComponent(databaseId)}/documents/admins/${encodeURIComponent(body.targetUid)}`,
           {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${accessToken}` },
@@ -140,7 +142,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         await fetch(
           `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
             projectId
-          )}/databases/(default)/documents/admins/${encodeURIComponent(body.targetUid)}`,
+          )}/databases/${encodeURIComponent(databaseId)}/documents/admins/${encodeURIComponent(body.targetUid)}`,
           {
             method: 'PATCH',
             headers: {
@@ -194,7 +196,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     await fetch(
       `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
         projectId
-      )}/databases/(default)/documents/auditLogs`,
+      )}/databases/${encodeURIComponent(databaseId)}/documents/auditLogs`,
       {
         method: 'POST',
         headers: {

@@ -659,9 +659,6 @@ export const dbService = {
     try {
       const existingSnap = await getDoc(partnerRef);
       const isNew = !existingSnap.exists();
-      const currentStatus: PartnerStatus = isNew
-        ? 'pending'
-        : ((existingSnap.data()?.status as PartnerStatus) || 'pending');
 
       // Public-safe partner summary (no NIF / raw docs exposed publicly)
       const publicPayload: Record<string, unknown> = {
@@ -676,9 +673,6 @@ export const dbService = {
         publicPayload.status = 'pending';
         publicPayload.verified = false;
         publicPayload.createdAt = serverTimestamp();
-      } else {
-        publicPayload.status = currentStatus;
-        publicPayload.verified = currentStatus === 'active';
       }
 
       const privatePayload: Record<string, unknown> = {

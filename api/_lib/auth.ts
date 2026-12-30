@@ -27,6 +27,14 @@ export function getFirebaseProjectId(): string {
   return (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
 }
 
+export function getFirestoreDatabaseId(): string {
+  return (
+    process.env.FIREBASE_DATABASE_ID ||
+    process.env.VITE_FIREBASE_DATABASE_ID ||
+    '(default)'
+  ).trim();
+}
+
 export function applyCorsHeaders(req: IncomingMessage, res: ServerResponse): boolean {
   const allowedRaw = (process.env.R2_ALLOWED_ORIGINS || '').trim();
   const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
@@ -270,7 +278,7 @@ export async function getFirestoreDocFields(docPath: string): Promise<Record<str
   const token = await getGoogleAccessToken();
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId
-  )}/databases/(default)/documents/${docPath}`;
+  )}/databases/${encodeURIComponent(getFirestoreDatabaseId())}/documents/${docPath}`;
 
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },

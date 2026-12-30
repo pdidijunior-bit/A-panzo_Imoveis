@@ -87,7 +87,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     signOut,
     authError,
     clearAuthError,
+    claimAdminWithMasterKey,
   } = useAuth();
+
+  const [adminKeyInput, setAdminKeyInput] = useState('');
+  const [showAdminKey, setShowAdminKey] = useState(false);
+  const [isClaimingAdmin, setIsClaimingAdmin] = useState(false);
+  const [adminKeyMsg, setAdminKeyMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const handleClaimAdminKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminKeyMsg(null);
+    clearAuthError();
+    if (!adminKeyInput.trim()) {
+      setAdminKeyMsg({ type: 'error', text: 'Introduza a chave administrativa.' });
+      return;
+    }
+    setIsClaimingAdmin(true);
+    try {
+      await claimAdminWithMasterKey(adminKeyInput);
+      setAdminKeyInput('');
+      setAdminKeyMsg({ type: 'success', text: 'Acesso administrativo validado com sucesso.' });
+    } catch (err) {
+      setAdminKeyMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Chave inválida ou erro de validação no servidor.',
+      });
+    } finally {
+      setIsClaimingAdmin(false);
+    }
+  };
 
   const [panelNotice, setPanelNotice] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{ message: string; onConfirm: () => Promise<void> | void } | null>(null);
@@ -925,13 +954,73 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           )}
 
           {currentUser && !currentUser.isAnonymous ? (
-            <div className="space-y-3">
+            <div className="space-y-4">
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 text-left">
                 Conta atual: <strong>{currentUser.email || currentUser.uid}</strong>
                 <p className="mt-1 text-[11px] text-amber-800">
-                  Esta conta não possui privilégios de administrador no Firebase. Peça ao Super Administrador para conceder acesso via script/API segura.
+                  Esta conta ainda não tem privilégios de administrador. Introduza a chave administrativa configurada no servidor ou peça ao Super Administrador para conceder acesso.
                 </p>
               </div>
+
+              <form onSubmit={handleClaimAdminKey} className="space-y-2.5 text-left">
+                <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-700">
+                  Entrar com Chave Administrativa (Servidor)
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type={showAdminKey ? 'text' : 'password'}
+                    value={adminKeyInput}
+                    onChange={(e) => setAdminKeyInput(e.target.value)}
+                    placeholder="Chave mestra de administração"
+                    autoComplete="off"
+                    className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-[#0052A5]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminKey((prev) => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label={showAdminKey ? 'Ocultar chave' : 'Mostrar chave'}
+                  >
+                    {showAdminKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+
+                {adminKeyMsg && (
+                  <div
+                    className={`p-2.5 rounded-xl text-xs flex items-start gap-2 border ${
+                      adminKeyMsg.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-700'
+                    }`}
+                  >
+                    {adminKeyMsg.type === 'success' ? (
+                      <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span>{adminKeyMsg.text}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isClaimingAdmin}
+                  className="w-full py-2.5 px-4 bg-[#0052A5] hover:bg-[#003366] disabled:opacity-60 text-white text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {isClaimingAdmin ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>A validar no servidor...</span>
+                    </>
+                  ) : (
+                    <>
+                      <KeyRound className="w-4 h-4" />
+                      <span>Validar Chave de Administrador</span>
+                    </>
+                  )}
+                </button>
+              </form>
 
               <button
                 onClick={signOut}
@@ -941,13 +1030,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </button>
             </div>
           ) : (
-            <button
-              onClick={signInWithGoogle}
-              className="w-full py-3 px-4 bg-slate-950 hover:bg-slate-900 text-white text-xs font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Shield className="w-4 h-4 text-amber-400" />
-              <span>Entrar com Google ADM</span>
-            </button>
+            <div className="space-y-3">
+              <button
+                onClick={signInWithGoogle}
+                className="w-full py-3 px-4 bg-slate-950 hover:bg-slate-900 text-white text-xs font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Shield className="w-4 h-4 text-amber-400" />
+                <span>Entrar com Google ADM</span>
+              </button>
+              <p className="text-[11px] text-slate-500">
+                Após iniciar sessão (com Google ou E-mail no menu principal), poderá também validar a chave administrativa no servidor.
+              </p>
+            </div>
           )}
 
           <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-400">

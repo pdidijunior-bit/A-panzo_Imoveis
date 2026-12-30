@@ -75,15 +75,30 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   const [regSuccess, setRegSuccess] = useState<string | null>(null);
   const [isSubmittingReg, setIsSubmittingReg] = useState(false);
 
-  // Sync email & active tab when auth/partner status changes
+  const isRealUser = Boolean(currentUser && !currentUser.isAnonymous);
+
+  // Sync email, partner profile fields & active tab when auth/partner status changes
   React.useEffect(() => {
-    if (currentUser?.email && !partnerEmail) {
+    if (isRealUser && currentUser?.email && !partnerEmail) {
       setPartnerEmail(currentUser.email);
     }
     if (isPartner && activeTab === 'profile' && !regSuccess) {
       setActiveTab('listings');
     }
-  }, [currentUser?.email, isPartner]);
+  }, [isRealUser, currentUser?.email, isPartner]);
+
+  React.useEffect(() => {
+    if (!partnerProfile) return;
+    setCompanyName((prev) => prev || partnerProfile.companyName || '');
+    setNif((prev) => prev || partnerProfile.nif || '');
+    setTechnicalResponsible((prev) => prev || partnerProfile.technicalResponsible || '');
+    setPartnerEmail((prev) => prev || partnerProfile.email || currentUser?.email || '');
+    setPartnerPhone((prev) => prev || partnerProfile.phone || '');
+    setPartnerAddress((prev) => prev || partnerProfile.address || '');
+    setPartnerProvince((prev) => partnerProfile.province || prev);
+    setPartnerMunicipality((prev) => prev || partnerProfile.municipality || '');
+    setValidationDocs((prev) => prev || partnerProfile.validationDocuments || '');
+  }, [partnerProfile?.id, partnerProfile?.companyName, partnerProfile?.nif, partnerProfile?.phone]);
 
   React.useEffect(() => {
     if (!currentUser || currentUser.isAnonymous) return;
@@ -116,6 +131,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   const [propImages, setPropImages] = useState<string[]>([]);
   const [propMedia, setPropMedia] = useState<MediaItem[]>([]);
   const [propVideoUrl, setPropVideoUrl] = useState('');
+  const [imageUrlInput, setImageUrlInput] = useState('');
   const [isProcessingPhotos, setIsProcessingPhotos] = useState(false);
   const [photoUploadProgress, setPhotoUploadProgress] = useState<string | null>(null);
   const [photoUploadPercent, setPhotoUploadPercent] = useState<number>(0);
@@ -193,6 +209,37 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
     }
   };
 
+  const handleAddImageUrl = () => {
+    setPropSaveError(null);
+    const trimmed = imageUrlInput.trim();
+    if (!trimmed) return;
+    if (/^(data:|blob:|http:\/\/)/i.test(trimmed) || !/^https:\/\//i.test(trimmed)) {
+      setPropSaveError('Insira um link de imagem HTTPS válido (ex: https://...). Não são aceites Base64 ou HTTP.');
+      return;
+    }
+    if (propImages.length >= 20) {
+      setPropSaveError('Limite máximo de 20 fotografias por imóvel.');
+      return;
+    }
+    if (propImages.includes(trimmed)) {
+      setPropSaveError('Esta fotografia já foi adicionada.');
+      return;
+    }
+    setPropImages((prev) => [...prev, trimmed]);
+    setPropMedia((prev) => [
+      ...prev,
+      {
+        id: `url_${Date.now()}_${prev.length}`,
+        url: trimmed,
+        thumbUrl: trimmed,
+        key: '',
+        mimeType: 'image/jpeg',
+        order: prev.length,
+      },
+    ]);
+    setImageUrlInput('');
+  };
+
   const handleRemovePartnerPhoto = (index: number) => {
     setPropImages((prev) => prev.filter((_, idx) => idx !== index));
     setPropMedia((prev) => prev.filter((_, idx) => idx !== index));
@@ -203,7 +250,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
     setRegError(null);
     setRegSuccess(null);
 
-    if (!currentUser) {
+    if (!isRealUser || !currentUser) {
       onOpenAuth('signup');
       return;
     }
@@ -269,6 +316,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
     setPropImages([]);
     setPropMedia([]);
     setPropVideoUrl('');
+    setImageUrlInput('');
     setPropSaveError(null);
     setIsPropertyModalOpen(true);
   };
@@ -308,6 +356,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
     setPropImages(p.images && p.images.length > 0 ? p.images : []);
     setPropMedia(p.media || []);
     setPropVideoUrl(p.videoUrl || '');
+    setImageUrlInput('');
     setPropSaveError(null);
     setIsPropertyModalOpen(true);
   };
@@ -828,7 +877,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                 </div>
               )}
 
-              {!currentUser && (
+              {!isRealUser && (
                 <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs flex items-center justify-between gap-3">
                   <span>Para se cadastrar como parceiro, inicie sessão na sua conta ou crie uma nova.</span>
                   <button
@@ -976,7 +1025,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
               <div className="pt-2">
                 <button
                   type="submit"
-                  disabled={isSubmittingReg || !currentUser}
+                  disabled={isSubmittingReg || !isRealUser}
                   className="w-full py-3 bg-[#0052A5] hover:bg-[#003366] disabled:bg-slate-300 text-white font-bold text-xs uppercase tracking-wider rounded-xl transition-all shadow-md cursor-pointer flex items-center justify-center gap-2"
                 >
                   <ShieldCheck className="w-4 h-4" />
@@ -1079,16 +1128,27 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
 
                 <div>
                   <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
-                    Preço (Kz) *
+                    Preço *
                   </label>
-                  <input
-                    type="number"
-                    required
-                    value={propPrice}
-                    onChange={(e) => setPropPrice(e.target.value ? Number(e.target.value) : '')}
-                    placeholder="Ex: 85000000"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900"
-                  />
+                  <div className="flex gap-1.5">
+                    <select
+                      value={propCurrency}
+                      onChange={(e) => setPropCurrency(e.target.value as CurrencyCode)}
+                      className="w-20 px-2 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 shrink-0"
+                    >
+                      <option value="AOA">AOA</option>
+                      <option value="USD">USD</option>
+                      <option value="EUR">EUR</option>
+                    </select>
+                    <input
+                      type="number"
+                      required
+                      value={propPrice}
+                      onChange={(e) => setPropPrice(e.target.value ? Number(e.target.value) : '')}
+                      placeholder="Ex: 85000000"
+                      className="w-full min-w-0 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1261,6 +1321,30 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                   </button>
                 </div>
 
+                {/* Fallback: add HTTPS image URL directly (works even before R2 is configured) */}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={imageUrlInput}
+                    onChange={(e) => setImageUrlInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddImageUrl();
+                      }
+                    }}
+                    placeholder="Ou cole um link direto HTTPS de imagem (https://...)"
+                    className="flex-1 min-w-0 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddImageUrl}
+                    className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0"
+                  >
+                    Adicionar Link
+                  </button>
+                </div>
+
                 {/* Progress bar */}
                 {isProcessingPhotos && (
                   <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl space-y-1.5">
@@ -1315,6 +1399,21 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                     Nenhuma fotografia carregada ainda. Clique no botão acima para escolher da sua galeria.
                   </div>
                 )}
+              </div>
+
+              {/* Video URL */}
+              <div>
+                <label className="text-xs font-bold uppercase text-slate-700 mb-1 flex items-center gap-1.5">
+                  <Video className="w-3.5 h-3.5 text-[#0052A5]" />
+                  <span>Link de Vídeo do Imóvel (opcional — HTTPS)</span>
+                </label>
+                <input
+                  type="url"
+                  value={propVideoUrl}
+                  onChange={(e) => setPropVideoUrl(e.target.value)}
+                  placeholder="https://youtube.com/watch?v=... ou https://vimeo.com/... ou MP4 HTTPS"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900"
+                />
               </div>
 
               <div className="pt-3 border-t border-slate-200 flex items-center justify-between sm:justify-end gap-3 sticky bottom-0 bg-white pb-1 z-10">

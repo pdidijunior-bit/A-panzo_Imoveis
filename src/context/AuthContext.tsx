@@ -62,6 +62,7 @@ interface AuthContextType {
   resendVerificationEmail: () => Promise<void>;
   refreshPartnerProfile: () => Promise<PartnerProfile | null>;
   refreshClaimsAndProfile: () => Promise<void>;
+  claimAdminWithMasterKey: (masterKey: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
@@ -74,23 +75,51 @@ export const useAuth = () => {
 
 function mapAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code || '';
+  const rawMsg = err instanceof Error ? err.message : '';
   switch (code) {
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
       return 'E-mail ou senha incorretos.';
     case 'auth/email-already-in-use':
-      return 'Este e-mail já está registado. Tente iniciar sessão.';
+      return 'Este e-mail já está registado. Tente iniciar sessão em vez de criar conta.';
     case 'auth/weak-password':
       return 'A senha deve ter pelo menos 6 caracteres.';
     case 'auth/invalid-email':
       return 'Endereço de e-mail inválido.';
+    case 'auth/missing-password':
+      return 'Por favor informe a senha.';
     case 'auth/too-many-requests':
       return 'Demasiadas tentativas. Aguarde alguns minutos e tente novamente.';
     case 'auth/network-request-failed':
       return 'Erro de rede. Verifique a sua ligação à internet.';
+    case 'auth/operation-not-allowed':
+      return 'Este método de login ainda não está ativado na Consola do Firebase (Authentication → Sign-in method). Ative Google e E-mail/Senha no projeto Firebase atual.';
+    case 'auth/unauthorized-domain':
+      return 'Este domínio não está autorizado no Firebase Authentication (Settings → Authorized domains). Adicione o domínio atual.';
+    case 'auth/popup-blocked':
+      return 'A janela de login Google foi bloqueada pelo navegador. Permita pop-ups para este site e tente novamente.';
+    case 'auth/cancelled-popup-request':
+      return 'Login cancelado porque outra janela de autenticação foi aberta.';
+    case 'auth/configuration-not-found':
+      return 'Configuração do Firebase Authentication não encontrada. Verifique se o provedor está ativado e se as variáveis VITE_FIREBASE_* na Vercel correspondem ao mesmo projeto Firebase.';
+    case 'auth/invalid-api-key':
+    case 'auth/api-key-not-valid':
+      return 'Chave de API do Firebase inválida. Verifique VITE_FIREBASE_API_KEY nas variáveis de ambiente da Vercel.';
+    case 'auth/account-exists-with-different-credential':
+      return 'Este e-mail já existe com outro método de login (ex: Google ou E-mail/Senha).';
+    case 'auth/user-disabled':
+      return 'Esta conta foi desativada pelo administrador.';
+    case 'permission-denied':
+      return 'Sem permissão para aceder aos dados no Firestore. Verifique se as regras foram publicadas e se o utilizador tem acesso.';
     default:
-      return err instanceof Error ? err.message : 'Erro de autenticação.';
+      if (rawMsg.includes('permission-denied') || rawMsg.includes('Missing or insufficient permissions')) {
+        return 'Permissão recusada pelo Firestore. Confirme que as regras de segurança estão publicadas no mesmo projeto Firebase.';
+      }
+      if (code) {
+        return `${rawMsg || 'Erro de autenticação.'} (${code})`;
+      }
+      return rawMsg || 'Erro de autenticação.';
   }
 }
 
@@ -129,11 +158,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     // 2. Check authoritative Firestore /admins/{uid} and /partners/{uid}
-    const [profile, adminDoc, partnerDoc] = await Promise.all([
+    const [profileRes, adminRes, partnerRes] = await Promise.allSettled([
       dbService.getUserProfile(user.uid),
       dbService.getAdminRecord(user.uid),
       dbService.getPartnerProfile(user.uid),
     ]);
+
+    const profile = profileRes.status === 'fulfilled' ? profileRes.value : null;
+    const adminDoc = adminRes.status === 'fulfilled' ? adminRes.value : null;
+    const partnerDoc = partnerRes.status === 'fulfilled' ? partnerRes.value : null;
 
     setUserProfile(profile);
     setAdminRecord(adminDoc);
@@ -220,43 +253,49 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const registerPartner = useCallback(
     async (data: PartnerSignupData) => {
       setAuthError(null);
-      let user = auth.currentUser;
-      if (!user || user.isAnonymous) {
-        if (!data.password || data.password.length < 6) {
-          throw new Error('Inicie sessão ou informe uma senha com pelo menos 6 caracteres.');
+      try {
+        let user = auth.currentUser;
+        if (!user || user.isAnonymous) {
+          if (!data.password || data.password.length < 6) {
+            throw new Error('Inicie sessão (Google ou E-mail) ou informe uma senha com pelo menos 6 caracteres.');
+          }
+          const cred = await createUserWithEmailAndPassword(
+            auth,
+            sanitizeEmail(data.email),
+            data.password
+          );
+          user = cred.user;
+          if (data.companyName) {
+            await updateProfile(user, { displayName: sanitizeText(data.companyName) }).catch(() => undefined);
+          }
+          await sendEmailVerification(user).catch(() => undefined);
         }
-        const cred = await createUserWithEmailAndPassword(
-          auth,
-          sanitizeEmail(data.email),
-          data.password
+
+        // ALWAYS created as pending / unverified — only Super Admin approves!
+        await dbService.savePartnerProfile(
+          {
+            companyName: sanitizeText(data.companyName),
+            nif: sanitizeText(data.nif),
+            technicalResponsible: sanitizeText(data.technicalResponsible),
+            email: sanitizeEmail(data.email || user.email || ''),
+            phone: sanitizeText(data.phone),
+            address: sanitizeText(data.address),
+            province: sanitizeText(data.province || ''),
+            municipality: sanitizeText(data.municipality || ''),
+            validationDocuments: sanitizeText(data.validationDocuments),
+            status: 'pending',
+            verified: false,
+          },
+          user.uid
         );
-        user = cred.user;
-        if (data.companyName) {
-          await updateProfile(user, { displayName: sanitizeText(data.companyName) });
-        }
-        await sendEmailVerification(user).catch(() => undefined);
+
+        await dbService.recordUserLogin(user).catch(() => undefined);
+        await loadRoleState(user);
+      } catch (err) {
+        const msg = mapAuthError(err);
+        setAuthError(msg);
+        throw new Error(msg);
       }
-
-      // ALWAYS created as pending / unverified — only Super Admin approves!
-      await dbService.savePartnerProfile(
-        {
-          companyName: sanitizeText(data.companyName),
-          nif: sanitizeText(data.nif),
-          technicalResponsible: sanitizeText(data.technicalResponsible),
-          email: sanitizeEmail(data.email || user.email || ''),
-          phone: sanitizeText(data.phone),
-          address: sanitizeText(data.address),
-          province: sanitizeText(data.province || ''),
-          municipality: sanitizeText(data.municipality || ''),
-          validationDocuments: sanitizeText(data.validationDocuments),
-          status: 'pending',
-          verified: false,
-        },
-        user.uid
-      );
-
-      await dbService.recordUserLogin(user);
-      await loadRoleState(user);
     },
     [loadRoleState]
   );
@@ -306,6 +345,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await loadRoleState(auth.currentUser);
   }, [loadRoleState]);
 
+  const claimAdminWithMasterKey = useCallback(
+    async (masterKey: string) => {
+      setAuthError(null);
+      const user = auth.currentUser;
+      if (!user || user.isAnonymous) {
+        const msg = 'Inicie sessão primeiro com Google ou E-mail antes de validar a chave de administrador.';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      const trimmed = masterKey.trim();
+      if (!trimmed) {
+        const msg = 'Introduza a chave de administrador.';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      const token = await user.getIdToken();
+      const res = await fetch('/api/admin/claim-master', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ masterKey: trimmed }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg =
+          (data as { error?: string })?.error ||
+          (res.status === 503
+            ? 'ADMIN_MASTER_KEY ou credenciais Firebase Admin não configuradas nas variáveis de ambiente da Vercel.'
+            : 'Chave de administrador inválida ou erro de validação no servidor.');
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      await user.getIdToken(true).catch(() => undefined);
+      await loadRoleState(user);
+    },
+    [loadRoleState]
+  );
+
   const isAdmin = Boolean(adminLevel === 'super' || adminLevel === 'editor');
   const isSuperAdmin = adminLevel === 'super';
   const isPartner = Boolean(partnerProfile && partnerProfile.status === 'active');
@@ -341,6 +420,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     resendVerificationEmail,
     refreshPartnerProfile,
     refreshClaimsAndProfile,
+    claimAdminWithMasterKey,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
