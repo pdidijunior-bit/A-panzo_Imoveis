@@ -12,7 +12,7 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import { auth } from '../lib/firebase';
+import { auth, firebaseConfig } from '../lib/firebase';
 import { dbService } from '../lib/dbService';
 import { stopPresenceTracking } from '../lib/rtdbService';
 import { sanitizeEmail, sanitizeText } from '../lib/sanitizer';
@@ -94,9 +94,11 @@ function mapAuthError(err: unknown): string {
     case 'auth/network-request-failed':
       return 'Erro de rede. Verifique a sua ligação à internet.';
     case 'auth/operation-not-allowed':
-      return 'Este método de login ainda não está ativado na Consola do Firebase (Authentication → Sign-in method). Ative Google e E-mail/Senha no projeto Firebase atual.';
-    case 'auth/unauthorized-domain':
-      return 'Este domínio não está autorizado no Firebase Authentication (Settings → Authorized domains). Adicione o domínio atual.';
+      return `Este método de login ainda não está ativado no projeto Firebase "${firebaseConfig.projectId || 'desconhecido'}" (Authentication → Sign-in method). Ative Google e E-mail/Senha neste projeto.`;
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'domínio atual';
+      return `O domínio "${host}" não está autorizado no projeto Firebase "${firebaseConfig.projectId || 'desconhecido'}" (Authentication → Configurações → Domínios autorizados). Adicione "${host}" nesse projeto.`;
+    }
     case 'auth/popup-blocked':
       return 'A janela de login Google foi bloqueada pelo navegador. Permita pop-ups para este site e tente novamente.';
     case 'auth/cancelled-popup-request':

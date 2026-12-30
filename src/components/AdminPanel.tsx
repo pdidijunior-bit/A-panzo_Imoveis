@@ -84,12 +84,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     isAdmin,
     adminLevel,
     signInWithGoogle,
+    signInWithEmail,
     signOut,
     authError,
     clearAuthError,
     claimAdminWithMasterKey,
   } = useAuth();
 
+  const [adminGateTab, setAdminGateTab] = useState<'google' | 'key'>('google');
+  const [adminEmailInput, setAdminEmailInput] = useState('');
+  const [adminPassInput, setAdminPassInput] = useState('');
   const [adminKeyInput, setAdminKeyInput] = useState('');
   const [showAdminKey, setShowAdminKey] = useState(false);
   const [isClaimingAdmin, setIsClaimingAdmin] = useState(false);
@@ -100,13 +104,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setAdminKeyMsg(null);
     clearAuthError();
     if (!adminKeyInput.trim()) {
-      setAdminKeyMsg({ type: 'error', text: 'Introduza a chave administrativa.' });
+      setAdminKeyMsg({ type: 'error', text: 'Introduza a chave mestra de administração.' });
       return;
     }
     setIsClaimingAdmin(true);
     try {
+      // Se ainda não tiver sessão Firebase ativa, autentica primeiro com E-mail/Senha
+      if (!currentUser || currentUser.isAnonymous) {
+        if (!adminEmailInput.trim() || !adminPassInput) {
+          setAdminKeyMsg({
+            type: 'error',
+            text: 'Inicie sessão com Google primeiro ou preencha o e-mail e a palavra-passe da sua conta antes de validar a chave mestra.',
+          });
+          setIsClaimingAdmin(false);
+          return;
+        }
+        await signInWithEmail(adminEmailInput.trim(), adminPassInput);
+      }
       await claimAdminWithMasterKey(adminKeyInput);
       setAdminKeyInput('');
+      setAdminPassInput('');
       setAdminKeyMsg({ type: 'success', text: 'Acesso administrativo validado com sucesso.' });
     } catch (err) {
       setAdminKeyMsg({
@@ -958,13 +975,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 text-left">
                 Conta atual: <strong>{currentUser.email || currentUser.uid}</strong>
                 <p className="mt-1 text-[11px] text-amber-800">
-                  Esta conta ainda não tem privilégios de administrador. Introduza a chave administrativa configurada no servidor ou peça ao Super Administrador para conceder acesso.
+                  Esta conta ainda não tem privilégios de administrador. Introduza a chave mestra configurada no servidor ou peça ao Super Administrador para conceder acesso.
                 </p>
               </div>
 
               <form onSubmit={handleClaimAdminKey} className="space-y-2.5 text-left">
                 <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-700">
-                  Entrar com Chave Administrativa (Servidor)
+                  Entrar com Chave Mestra
                 </label>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1016,7 +1033,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   ) : (
                     <>
                       <KeyRound className="w-4 h-4" />
-                      <span>Validar Chave de Administrador</span>
+                      <span>Entrar com Chave Mestra</span>
                     </>
                   )}
                 </button>
@@ -1030,17 +1047,146 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </button>
             </div>
           ) : (
-            <div className="space-y-3">
-              <button
-                onClick={signInWithGoogle}
-                className="w-full py-3 px-4 bg-slate-950 hover:bg-slate-900 text-white text-xs font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Shield className="w-4 h-4 text-amber-400" />
-                <span>Entrar com Google ADM</span>
-              </button>
-              <p className="text-[11px] text-slate-500">
-                Após iniciar sessão (com Google ou E-mail no menu principal), poderá também validar a chave administrativa no servidor.
-              </p>
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminGateTab('google');
+                    setAdminKeyMsg(null);
+                  }}
+                  className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    adminGateTab === 'google'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>Google ADM</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminGateTab('key');
+                    setAdminKeyMsg(null);
+                  }}
+                  className={`py-2 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                    adminGateTab === 'key'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Chave Mestra</span>
+                </button>
+              </div>
+
+              {adminGateTab === 'google' ? (
+                <div className="space-y-3">
+                  <button
+                    onClick={signInWithGoogle}
+                    className="w-full py-3 px-4 bg-slate-950 hover:bg-slate-900 text-white text-xs font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Shield className="w-4 h-4 text-amber-400" />
+                    <span>Entrar com Google ADM</span>
+                  </button>
+                  <p className="text-[11px] text-slate-500">
+                    Prefere usar a chave mestra? Clique no separador <strong>Chave Mestra</strong> acima.
+                  </p>
+                </div>
+              ) : (
+                <form onSubmit={handleClaimAdminKey} className="space-y-2.5 text-left">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-700 mb-1">
+                      E-mail da conta Firebase
+                    </label>
+                    <input
+                      type="email"
+                      value={adminEmailInput}
+                      onChange={(e) => setAdminEmailInput(e.target.value)}
+                      placeholder="admin@exemplo.com"
+                      autoComplete="email"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-[#0052A5]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-700 mb-1">
+                      Palavra-passe da conta
+                    </label>
+                    <input
+                      type="password"
+                      value={adminPassInput}
+                      onChange={(e) => setAdminPassInput(e.target.value)}
+                      placeholder="Palavra-passe Firebase"
+                      autoComplete="current-password"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-[#0052A5]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-700 mb-1">
+                      Chave Mestra Administrativa
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type={showAdminKey ? 'text' : 'password'}
+                        value={adminKeyInput}
+                        onChange={(e) => setAdminKeyInput(e.target.value)}
+                        placeholder="Chave mestra validada no servidor"
+                        autoComplete="off"
+                        className="w-full pl-9 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-[#0052A5]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminKey((prev) => !prev)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        aria-label={showAdminKey ? 'Ocultar chave' : 'Mostrar chave'}
+                      >
+                        {showAdminKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {adminKeyMsg && (
+                    <div
+                      className={`p-2.5 rounded-xl text-xs flex items-start gap-2 border ${
+                        adminKeyMsg.type === 'success'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-rose-50 border-rose-200 text-rose-700'
+                      }`}
+                    >
+                      {adminKeyMsg.type === 'success' ? (
+                        <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      )}
+                      <span>{adminKeyMsg.text}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isClaimingAdmin}
+                    className="w-full py-2.5 px-4 bg-[#0052A5] hover:bg-[#003366] disabled:opacity-60 text-white text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {isClaimingAdmin ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>A validar no servidor...</span>
+                      </>
+                    ) : (
+                      <>
+                        <KeyRound className="w-4 h-4" />
+                        <span>Entrar com Chave Mestra</span>
+                      </>
+                    )}
+                  </button>
+
+                  <p className="text-[11px] text-slate-500 text-center">
+                    Ou inicie sessão com <button type="button" onClick={signInWithGoogle} className="font-bold text-[#0052A5] hover:underline cursor-pointer">Google</button> primeiro e depois valide a chave.
+                  </p>
+                </form>
+              )}
             </div>
           )}
 
