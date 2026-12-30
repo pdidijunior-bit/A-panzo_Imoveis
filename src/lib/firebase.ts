@@ -2,31 +2,38 @@ import { initializeApp, getApps, getApp, type FirebaseOptions } from 'firebase/a
 import { getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import { getDatabase, type Database } from 'firebase/database';
+import appletConfig from '../../firebase-applet-config.json';
 
 const env = typeof import.meta !== 'undefined' ? import.meta.env : undefined;
 
-const databaseURL = (
-  env?.VITE_FIREBASE_DATABASE_URL || 'https://a-panzoimoveis-default-rtdb.firebaseio.com'
+const rawDbUrl = (env?.VITE_FIREBASE_DATABASE_URL || '').trim();
+const firestoreDatabaseId = (
+  env?.VITE_FIREBASE_DATABASE_ID ||
+  appletConfig.firestoreDatabaseId ||
+  ''
 ).trim();
 
 export const firebaseConfig: FirebaseOptions = {
-  apiKey: env?.VITE_FIREBASE_API_KEY || 'AIzaSyDQdoGmxgC98WGZjQjI8wq5Wd8I4q8YKQ0',
-  authDomain: env?.VITE_FIREBASE_AUTH_DOMAIN || 'a-panzoimoveis.firebaseapp.com',
-  projectId: env?.VITE_FIREBASE_PROJECT_ID || 'a-panzoimoveis',
-  storageBucket: env?.VITE_FIREBASE_STORAGE_BUCKET || 'a-panzoimoveis.firebasestorage.app',
-  messagingSenderId: env?.VITE_FIREBASE_MESSAGING_SENDER_ID || '924597826272',
-  appId: env?.VITE_FIREBASE_APP_ID || '1:924597826272:web:a41509321e0e069919d685',
-  ...(databaseURL ? { databaseURL } : {}),
+  apiKey: env?.VITE_FIREBASE_API_KEY || appletConfig.apiKey,
+  authDomain: env?.VITE_FIREBASE_AUTH_DOMAIN || appletConfig.authDomain,
+  projectId: env?.VITE_FIREBASE_PROJECT_ID || appletConfig.projectId,
+  storageBucket: env?.VITE_FIREBASE_STORAGE_BUCKET || appletConfig.storageBucket,
+  messagingSenderId: env?.VITE_FIREBASE_MESSAGING_SENDER_ID || appletConfig.messagingSenderId,
+  appId: env?.VITE_FIREBASE_APP_ID || appletConfig.appId,
+  ...(rawDbUrl ? { databaseURL: rawDbUrl } : {}),
 };
 
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app);
+export const db = firestoreDatabaseId
+  ? getFirestore(app, firestoreDatabaseId)
+  : getFirestore(app);
+export { firestoreDatabaseId };
 
 let rtdbInstance: Database | null = null;
-if (databaseURL) {
+if (rawDbUrl) {
   try {
-    rtdbInstance = getDatabase(app, databaseURL);
+    rtdbInstance = getDatabase(app, rawDbUrl);
   } catch (err) {
     console.warn('[RTDB] Falha ao inicializar Realtime Database:', err);
     rtdbInstance = null;
