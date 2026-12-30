@@ -277,13 +277,13 @@ export const AboutUsModal: React.FC<AboutUsModalProps> = ({
                         ? settings.website.startsWith('http')
                           ? settings.website
                           : `https://${settings.website}`
-                        : 'https://anpanzo.com'
+                        : 'https://panzoimoveis.vercel.app'
                     }
                     target="_blank"
                     rel="noopener noreferrer"
                     className="font-bold text-[#0052A5] hover:underline"
                   >
-                    {settings.website || 'anpanzo.com'}
+                    {settings.website || 'panzoimoveis.vercel.app'}
                   </a>
                 </div>
               </div>

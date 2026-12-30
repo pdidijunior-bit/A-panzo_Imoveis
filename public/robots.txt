@@ -68,4 +68,4 @@ User-agent: DotBot
 Disallow: /
 
 # Sitemap Oficial do Site
-Sitemap: https://anpanzo.com/sitemap.xml
+Sitemap: https://panzoimoveis.vercel.app/sitemap.xml

@@ -181,7 +181,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [whatsappInput, setWhatsappInput] = useState(siteSettings.whatsapp || '+244 925 883 080');
   const [emailInput, setEmailInput] = useState(siteSettings.email || 'comercial@anpanzo.com');
   const [email2Input, setEmail2Input] = useState(siteSettings.email2 || 'ap.imobiliaria1985@gmail.com');
-  const [websiteInput, setWebsiteInput] = useState(siteSettings.website || 'anpanzo.com');
+  const [websiteInput, setWebsiteInput] = useState(siteSettings.website || 'panzoimoveis.vercel.app');
   const [instagramInput, setInstagramInput] = useState(siteSettings.instagram || '@A.panzo comercial');
   const [facebookInput, setFacebookInput] = useState(siteSettings.facebook || 'A.panzo comercial');
   const [addressInput, setAddressInput] = useState(siteSettings.address || 'Angola – Serviço com Qualidade e Confiança');
@@ -206,7 +206,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setWhatsappInput(siteSettings.whatsapp || '+244 925 883 080');
     setEmailInput(siteSettings.email || 'comercial@anpanzo.com');
     setEmail2Input(siteSettings.email2 || 'ap.imobiliaria1985@gmail.com');
-    setWebsiteInput(siteSettings.website || 'anpanzo.com');
+    setWebsiteInput(siteSettings.website || 'panzoimoveis.vercel.app');
     setInstagramInput(siteSettings.instagram || '@A.panzo comercial');
     setFacebookInput(siteSettings.facebook || 'A.panzo comercial');
     setAddressInput(siteSettings.address || 'Angola – Serviço com Qualidade e Confiança');

@@ -50,7 +50,7 @@ describe('sanitizer', () => {
     assert.equal(sanitizeUrl('javascript:alert(1)'), '');
     assert.equal(sanitizeUrl('data:text/html,<script>alert(1)</script>'), '');
     assert.equal(sanitizeUrl('vbscript:msgbox(1)'), '');
-    assert.equal(sanitizeUrl('https://anpanzo.com/imovel'), 'https://anpanzo.com/imovel');
+    assert.equal(sanitizeUrl('https://panzoimoveis.vercel.app/imovel'), 'https://panzoimoveis.vercel.app/imovel');
   });
 
   it('escapes CSV formula injection prefixes', () => {
@@ -76,7 +76,7 @@ describe('videoUtils', () => {
   it('rejects javascript:, data:, blob:, http: and unknown hosts', () => {
     assert.equal(isAllowedVideoUrl('javascript:alert(1)'), false);
     assert.equal(isAllowedVideoUrl('data:video/mp4;base64,AAAA'), false);
-    assert.equal(isAllowedVideoUrl('blob:https://anpanzo.com/123'), false);
+    assert.equal(isAllowedVideoUrl('blob:https://panzoimoveis.vercel.app/123'), false);
     assert.equal(isAllowedVideoUrl('http://youtube.com/watch?v=dQw4w9WgXcQ'), false);
     assert.equal(isAllowedVideoUrl('https://evil.example.com/embed'), false);
   });

@@ -119,7 +119,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   whatsapp: '+244 925 883 080',
   email: 'comercial@anpanzo.com',
   email2: 'ap.imobiliaria1985@gmail.com',
-  website: 'anpanzo.com',
+  website: 'panzoimoveis.vercel.app',
   instagram: '@A.panzo comercial',
   facebook: 'A.panzo comercial',
   address: 'Angola – Serviço com Qualidade e Confiança',
