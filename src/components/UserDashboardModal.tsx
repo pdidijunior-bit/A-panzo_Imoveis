@@ -23,8 +23,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useFavoritesAndAlerts } from '../context/FavoritesAndAlertsContext';
+import { dbService } from '../lib/dbService';
 import { Property, Category, LocationConfig } from '../types';
-import { formatCurrency, formatNumber } from '../lib/formatters';
+import { formatCurrency } from '../lib/formatters';
 
 interface UserDashboardModalProps {
   catalogProperties: Property[];
@@ -39,11 +40,12 @@ export const UserDashboardModal: React.FC<UserDashboardModalProps> = ({
   catalogProperties,
   categories,
   locations,
-  whatsappNumber = '+244 924 875 869',
+  whatsappNumber = '',
   onSelectProperty,
   onApplyAlertFilter,
 }) => {
-  const { currentUser, signInWithGoogle, signOut } = useAuth();
+  const { currentUser, signInWithGoogle, signOut, resendVerificationEmail } = useAuth();
+  const [verificationSent, setVerificationSent] = React.useState(false);
   const {
     isUserDashboardOpen,
     setIsUserDashboardOpen,
@@ -70,11 +72,7 @@ export const UserDashboardModal: React.FC<UserDashboardModalProps> = ({
     favoriteIds.includes(p.id)
   );
 
-  const cleanWhatsappNumber = (whatsappNumber || '+244 925 883 080').replace(/[^0-9]/g, '');
-
-  const formatPrice = (price: number) => {
-    return formatNumber(price);
-  };
+  const cleanWhatsappNumber = (whatsappNumber || '').replace(/[^0-9]/g, '');
 
   const handleOpenProperty = (property: Property) => {
     onSelectProperty(property);
@@ -213,7 +211,7 @@ export const UserDashboardModal: React.FC<UserDashboardModalProps> = ({
               <BellRing className="w-4 h-4 shrink-0" />
               <span className="whitespace-nowrap">Notificações</span>
               {unreadCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-extrabold animate-pulse">
+                <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold animate-pulse">
                   {unreadCount}
                 </span>
               )}
@@ -428,18 +426,9 @@ export const UserDashboardModal: React.FC<UserDashboardModalProps> = ({
               ) : (
                 <div className="space-y-3">
                   {alerts.map((alert) => {
-                    const matchesCount = (catalogProperties || []).filter((p) => {
-                      if (!p) return false;
-                      return (
-                        (!alert.dealType || alert.dealType === 'todos' || p.dealType === alert.dealType) &&
-                        (!alert.category || p.category === alert.category) &&
-                        (!alert.province || (p.province || '').toLowerCase() === (alert.province || '').toLowerCase()) &&
-                        (!alert.municipality || (p.municipality || '').toLowerCase().includes((alert.municipality || '').toLowerCase())) &&
-                        (!alert.bedrooms || alert.bedrooms === 'todos' || (alert.bedrooms === '5+' ? (p.bedrooms || 0) >= 5 : p.bedrooms === parseInt(alert.bedrooms, 10))) &&
-                        (!alert.minPrice || (p.price || 0) >= Number(alert.minPrice)) &&
-                        (!alert.maxPrice || (p.price || 0) <= Number(alert.maxPrice))
-                      );
-                    }).length;
+                    const matchesCount = (catalogProperties || []).filter((p) =>
+                      dbService.matchesAlert(p, alert)
+                    ).length;
 
                     return (
                       <div
@@ -494,7 +483,7 @@ export const UserDashboardModal: React.FC<UserDashboardModalProps> = ({
                               )}
                               {alert.maxPrice && (
                                 <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700/60 font-semibold text-[11px]">
-                                  Até {formatPrice(Number(alert.maxPrice))} Kz
+                                  Até {formatCurrency(Number(alert.maxPrice), alert.currency)}
                                 </span>
                               )}
                             </div>
@@ -632,7 +621,7 @@ export const UserDashboardModal: React.FC<UserDashboardModalProps> = ({
                           {notif.propertyTitle}
                         </h4>
                         <div className="text-xs font-extrabold text-amber-600 dark:text-amber-400">
-                          {formatPrice(notif.propertyPrice)} AOA
+                          {formatCurrency(notif.propertyPrice, notif.currency)}
                           <span className="ml-2 font-normal text-slate-500 text-[11px]">
                             {notif.location}
                           </span>
@@ -678,7 +667,7 @@ export const UserDashboardModal: React.FC<UserDashboardModalProps> = ({
 
                 <div>
                   <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                    {currentUser?.displayName || 'Visitante Aliança Imobiliária'}
+                    {currentUser?.displayName || 'Visitante A.PANZO Imobiliária'}
                   </h3>
                   <p className="text-sm text-slate-500 dark:text-slate-400">
                     {currentUser?.email || 'Nenhuma conta Google associada neste momento'}
@@ -699,52 +688,69 @@ export const UserDashboardModal: React.FC<UserDashboardModalProps> = ({
                     </p>
                   </div>
                 ) : (
-                  <div className="pt-2">
+                  <div className="pt-2 space-y-2">
                     <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
                       <ShieldCheck className="w-4 h-4" />
                       Conta conectada e sincronizada via Firebase
                     </div>
+                    {!currentUser.emailVerified && !currentUser.isAnonymous && (
+                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 space-y-1.5">
+                        <p className="font-semibold">O seu e-mail ainda não foi verificado.</p>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await resendVerificationEmail();
+                            setVerificationSent(true);
+                          }}
+                          className="font-bold text-[#0052A5] hover:underline cursor-pointer"
+                        >
+                          {verificationSent ? 'Link de verificação reenviado!' : 'Reenviar e-mail de verificação'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
 
               {/* Direct Agency Assistance Hotline */}
-              <div className="p-5 rounded-2xl bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent border border-amber-500/30 space-y-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500 text-white flex items-center justify-center shadow-md">
-                    <MessageCircle className="w-5 h-5" />
+              {cleanWhatsappNumber && (
+                <div className="p-5 rounded-2xl bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent border border-amber-500/30 space-y-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-emerald-500 text-white flex items-center justify-center shadow-md">
+                      <MessageCircle className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                        Assistência Direta A.PANZO Imobiliária
+                      </h4>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        Precisa de apoio para encontrar um imóvel ou agendar visita?
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                      Assistência Direta Aliança Imobiliária
-                    </h4>
-                    <p className="text-xs text-slate-600 dark:text-slate-400">
-                      Precisa de apoio para encontrar um imóvel ou agendar visita?
-                    </p>
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <a
+                      href={`https://wa.me/${cleanWhatsappNumber}?text=${encodeURIComponent(
+                        'Olá A.PANZO Imobiliária! Estou na minha Área de Cliente no portal e gostaria de falar diretamente com um consultor.'
+                      )}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md transition-all"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      WhatsApp Oficial ({whatsappNumber})
+                    </a>
+
+                    <a
+                      href={`tel:+${cleanWhatsappNumber}`}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white font-bold text-xs shadow-md transition-all"
+                    >
+                      Ligar para Escritório
+                    </a>
                   </div>
                 </div>
-
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <a
-                    href={`https://wa.me/${cleanWhatsappNumber}?text=${encodeURIComponent(
-                      'Olá Aliança Imobiliária! Estou na minha Área de Cliente no portal e gostaria de falar diretamente com um consultor.'
-                    )}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md transition-all"
-                  >
-                    <MessageCircle className="w-4 h-4" />
-                    WhatsApp Oficial ({whatsappNumber})
-                  </a>
-
-                  <a
-                    href="tel:+244924875869"
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white font-bold text-xs shadow-md transition-all"
-                  >
-                    Ligar para Escritório
-                  </a>
-                </div>
-              </div>
+              )}
             </div>
           )}
         </div>

@@ -34,7 +34,7 @@ export const FeaturedNewsTicker: React.FC<FeaturedNewsTickerProps> = ({
   const [progress, setProgress] = useState(0);
 
   const SLIDE_DURATION = 6000; // 6 seconds per featured property
-  const progressIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const progressIntervalRef = useRef<number | null>(null);
 
   // Initialize shuffled list
   useEffect(() => {
@@ -47,14 +47,14 @@ export const FeaturedNewsTicker: React.FC<FeaturedNewsTickerProps> = ({
   // Handle slide timer and progress bar
   useEffect(() => {
     if (shuffledList.length <= 1 || isPaused) {
-      if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
+      if (progressIntervalRef.current !== null) window.clearInterval(progressIntervalRef.current);
       return;
     }
 
     const stepMs = 50;
     const increment = (stepMs / SLIDE_DURATION) * 100;
 
-    progressIntervalRef.current = setInterval(() => {
+    progressIntervalRef.current = window.setInterval(() => {
       setProgress((prev) => {
         if (prev >= 100) {
           setCurrentIndex((oldIdx) => (oldIdx + 1) % shuffledList.length);
@@ -65,7 +65,7 @@ export const FeaturedNewsTicker: React.FC<FeaturedNewsTickerProps> = ({
     }, stepMs);
 
     return () => {
-      if (progressIntervalRef.current) clearInterval(progressIntervalRef.current);
+      if (progressIntervalRef.current !== null) window.clearInterval(progressIntervalRef.current);
     };
   }, [shuffledList, isPaused]);
 
@@ -107,15 +107,7 @@ export const FeaturedNewsTicker: React.FC<FeaturedNewsTickerProps> = ({
       <div
         onClick={() => onSelectProperty(currentProperty)}
         className="destaque-ticker-container group cursor-pointer"
-        role="button"
-        tabIndex={0}
         aria-label={`Ver imóvel em destaque: ${currentProperty.title}`}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onSelectProperty(currentProperty);
-          }
-        }}
       >
         {/* Barra de Progresso do Slide no topo */}
         <div className="absolute top-0 left-0 right-0 h-1 bg-slate-100 overflow-hidden">
@@ -169,10 +161,16 @@ export const FeaturedNewsTicker: React.FC<FeaturedNewsTickerProps> = ({
               className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold uppercase tracking-wide ${
                 currentProperty.dealType === 'venda'
                   ? 'bg-blue-100 text-[#0052A5]'
+                  : currentProperty.dealType === 'trespasse'
+                  ? 'bg-amber-100 text-amber-800'
                   : 'bg-emerald-100 text-emerald-800'
               }`}
             >
-              {currentProperty.dealType === 'venda' ? 'Venda' : 'Arrendamento'}
+              {currentProperty.dealType === 'venda'
+                ? 'Venda'
+                : currentProperty.dealType === 'trespasse'
+                ? 'Trespasse'
+                : 'Arrendamento'}
             </span>
 
             {currentProperty.categoryName && (

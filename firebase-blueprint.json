@@ -1,0 +1,122 @@
+{
+  "entities": {
+    "Property": {
+      "title": "Property",
+      "description": "Imóvel publicado no catálogo A.PANZO Imobiliária (imagens hospedadas no Cloudflare R2, zero Base64).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "title": { "type": "string" },
+        "dealType": { "type": "string", "enum": ["venda", "arrendamento", "trespasse"] },
+        "category": { "type": "string" },
+        "price": { "type": "number" },
+        "currency": { "type": "string", "enum": ["AOA", "USD", "EUR"] },
+        "province": { "type": "string" },
+        "municipality": { "type": "string" },
+        "status": { "type": "string", "enum": ["disponivel", "reservado", "vendido", "arrendado", "inativo"] },
+        "featured": { "type": "boolean" },
+        "isFeatured": { "type": "boolean" },
+        "ownerUid": { "type": "string" },
+        "partnerId": { "type": "string" },
+        "images": { "type": "array", "items": { "type": "string" } },
+        "videoUrl": { "type": "string" },
+        "viewsCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "price", "dealType", "currency"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Perfil de utilizador autenticado no Firebase Auth.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["client", "partner", "admin"] },
+        "emailVerified": { "type": "boolean" }
+      },
+      "required": ["uid", "email"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Registo de administrador validado no servidor.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "level": { "type": "string", "enum": ["editor", "super"] },
+        "active": { "type": "boolean" }
+      },
+      "required": ["uid", "level", "active"]
+    },
+    "Partner": {
+      "title": "Partner",
+      "description": "Resumo público da empresa parceira B12; dados sensíveis em partners/{id}/private/info.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyName": { "type": "string" },
+        "province": { "type": "string" },
+        "municipality": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "active", "suspended"] },
+        "verified": { "type": "boolean" }
+      },
+      "required": ["userId", "companyName", "status", "verified"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Conversa persistente de atendimento no Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "visitorId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "waiting", "closed"] },
+        "lastMessage": { "type": "string" },
+        "lastMessageAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["visitorId", "status"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "Interesse comercial submetido por visitante ou cliente.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "source": { "type": "string", "enum": ["property_modal", "chat", "whatsapp", "contact_form"] },
+        "status": { "type": "string", "enum": ["new", "contacted", "qualified", "closed"] }
+      },
+      "required": ["name", "phone", "status"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Registo imutável de ações administrativas.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "action": { "type": "string" },
+        "targetPath": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "action"]
+    }
+  },
+  "firestore": {
+    "/properties/{propertyId}": { "schema": { "$ref": "#/entities/Property" }, "description": "Catálogo público de imóveis." },
+    "/users/{uid}": { "schema": { "$ref": "#/entities/User" }, "description": "Perfis de utilizadores." },
+    "/users/{uid}/favorites/{propertyId}": { "schema": { "type": "object" }, "description": "Favoritos privados." },
+    "/users/{uid}/alerts/{alertId}": { "schema": { "type": "object" }, "description": "Alertas privados de imóveis." },
+    "/users/{uid}/notifications/{notificationId}": { "schema": { "type": "object" }, "description": "Notificações privadas." },
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/Admin" }, "description": "Controlo de acesso administrativo." },
+    "/partners/{partnerId}": { "schema": { "$ref": "#/entities/Partner" }, "description": "Resumo público dos parceiros." },
+    "/partners/{partnerId}/private/{docId}": { "schema": { "type": "object" }, "description": "NIF, contactos e documentos privados." },
+    "/categories/{categoryId}": { "schema": { "type": "object" }, "description": "Categorias de imóveis." },
+    "/locations/{locationId}": { "schema": { "type": "object" }, "description": "Províncias e municípios." },
+    "/settings/{settingId}": { "schema": { "type": "object" }, "description": "Configuração pública do site." },
+    "/conversations/{conversationId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "Conversas do chat." },
+    "/conversations/{conversationId}/messages/{messageId}": { "schema": { "type": "object" }, "description": "Mensagens da conversa." },
+    "/leads/{leadId}": { "schema": { "$ref": "#/entities/Lead" }, "description": "Leads comerciais." },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Logs imutáveis de auditoria." }
+  }
+}

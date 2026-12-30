@@ -152,7 +152,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 onClick={() => {
                   onNavigateHome();
-                  if (onSelectCategory) onSelectCategory('cat-terrenos');
+                  if (onSelectCategory) onSelectCategory('terrenos');
                 }}
                 className="transition-colors hover:text-[#0052A5] cursor-pointer py-1"
               >
@@ -162,7 +162,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 onClick={() => {
                   onNavigateHome();
-                  if (onSelectCategory) onSelectCategory('cat-espacos-comerciais');
+                  if (onSelectCategory) onSelectCategory('espacos-comerciais');
                 }}
                 className="transition-colors hover:text-[#0052A5] cursor-pointer py-1"
               >
@@ -239,7 +239,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   }`}
                 />
                 {effectiveFavoriteCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-extrabold leading-none">
+                  <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold leading-none">
                     {effectiveFavoriteCount}
                   </span>
                 )}
@@ -279,7 +279,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               {!currentUser ? (
                 <button
                   id="navbar-login-btn"
-                  onClick={() => favContext.openAuthModal('Inicie sessão com a sua Conta Google para aceder a favoritos, chat e alertas.', undefined, 'login')}
+                  onClick={() => favContext.openAuthModal('Inicie sessão com a sua Conta Google para aceder a favoritos, chat e alertas.')}
                   className="inline-flex items-center gap-2 bg-[#0052A5] hover:bg-[#003366] text-white font-bold text-xs px-3.5 py-2.5 rounded-xl transition-all shadow-xs cursor-pointer active:scale-98"
                   title="Fazer Login com Google"
                 >
@@ -333,7 +333,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               {/* Quick Login button on mobile header if not authenticated */}
               {!currentUser ? (
                 <button
-                  onClick={() => favContext.openAuthModal('Inicie sessão com a sua Conta Google.', undefined, 'login')}
+                  onClick={() => favContext.openAuthModal('Inicie sessão com a sua Conta Google.')}
                   className="inline-flex items-center gap-1.5 bg-[#0052A5] hover:bg-[#003366] text-white font-bold text-xs px-2.5 py-1.5 rounded-xl transition-all shadow-xs cursor-pointer active:scale-95"
                   title="Fazer Login"
                 >
@@ -384,7 +384,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   }`}
                 />
                 {effectiveFavoriteCount > 0 && (
-                  <span className="absolute -top-1 -right-1 px-1 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-bold">
+                  <span className="absolute -top-1 -right-1 px-1 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-bold">
                     {effectiveFavoriteCount}
                   </span>
                 )}
@@ -488,7 +488,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <button
                       onClick={() => {
                         closeMenu();
-                        favContext.openAuthModal('Inicie sessão com a sua Conta Google.', undefined, 'login');
+                        favContext.openAuthModal('Inicie sessão com a sua Conta Google.');
                       }}
                       className="w-full flex items-center justify-center gap-2 bg-[#0052A5] hover:bg-[#003366] text-white font-bold text-xs py-2.5 px-3 rounded-xl shadow-xs transition-all active:scale-98"
                     >
@@ -637,7 +637,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <button
                   onClick={() => {
                     onNavigateHome();
-                    if (onSelectCategory) onSelectCategory('cat-terrenos');
+                    if (onSelectCategory) onSelectCategory('terrenos');
                     closeMenu();
                   }}
                   className="flex items-center justify-between w-full p-3 rounded-xl hover:bg-blue-50 hover:text-[#0052A5] transition-colors"

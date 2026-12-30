@@ -1,8 +1,8 @@
 import React, { useRef, useEffect } from 'react';
-import { Bell, CheckCheck, Trash2, ChevronRight, Sparkles, MapPin } from 'lucide-react';
+import { Bell, CheckCheck, ChevronRight, Sparkles, MapPin } from 'lucide-react';
 import { useFavoritesAndAlerts } from '../context/FavoritesAndAlertsContext';
-import { Property } from '../types';
-import { formatNumber } from '../lib/formatters';
+import { AlertNotification, Property } from '../types';
+import { formatCurrency } from '../lib/formatters';
 
 interface NotificationDropdownProps {
   isOpen: boolean;
@@ -42,19 +42,20 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
     };
   }, [isOpen, onClose]);
 
+  const [missingNotice, setMissingNotice] = React.useState<string | null>(null);
+
   if (!isOpen) return null;
 
-  const handleOpenNotif = (notif: any) => {
+  const handleOpenNotif = (notif: AlertNotification) => {
     markNotificationRead(notif.id);
     const prop = catalogProperties.find((p) => p.id === notif.propertyId);
     if (prop) {
+      setMissingNotice(null);
       onSelectProperty(prop);
       onClose();
+    } else {
+      setMissingNotice('Este imóvel já não está disponível no catálogo atual.');
     }
-  };
-
-  const formatPrice = (price: number) => {
-    return formatNumber(price);
   };
 
   const formatDate = (dateStr: string) => {
@@ -80,7 +81,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
             Notificações em Tempo Real
           </span>
           {unreadCount > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-extrabold">
+            <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold">
               {unreadCount}
             </span>
           )}
@@ -98,6 +99,11 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
       </div>
 
       {/* List */}
+      {missingNotice && (
+        <div className="px-3 py-2 bg-amber-50 border-b border-amber-200 text-[11px] font-medium text-amber-800">
+          {missingNotice}
+        </div>
+      )}
       <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
         {notifications.length === 0 ? (
           <div className="p-6 text-center space-y-2">
@@ -150,7 +156,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                   {notif.propertyTitle}
                 </h5>
                 <div className="text-[11px] font-extrabold text-amber-600 dark:text-amber-400">
-                  {formatPrice(notif.propertyPrice)} AOA
+                  {formatCurrency(notif.propertyPrice, notif.currency)}
                 </div>
               </div>
 

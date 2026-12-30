@@ -98,10 +98,16 @@ export const HeroSearch: React.FC<HeroSearchProps> = ({
           </div>
 
           <h1 className="font-brand-display text-4xl sm:text-5xl lg:text-6xl font-black text-white tracking-tight leading-[1.15] text-balance max-w-4xl mx-auto drop-shadow-md">
-            Quer Vender, Comprar ou Arrendar?
-            <span className="block text-2xl sm:text-3xl lg:text-4xl font-extrabold text-amber-300 mt-3 drop-shadow-sm">
-              Nós Temos a Solução Ideal para Si!
-            </span>
+            {heroTitle ? (
+              heroTitle
+            ) : (
+              <>
+                Quer Vender, Comprar ou Arrendar?
+                <span className="block text-2xl sm:text-3xl lg:text-4xl font-extrabold text-amber-300 mt-3 drop-shadow-sm">
+                  Nós Temos a Solução Ideal para Si!
+                </span>
+              </>
+            )}
           </h1>
 
           <p className="mt-5 text-base sm:text-lg text-slate-100 max-w-2xl mx-auto leading-relaxed font-normal drop-shadow-xs">
@@ -352,11 +358,26 @@ export const HeroSearch: React.FC<HeroSearchProps> = ({
                 </div>
               </div>
 
-              {/* Price Min (Kz) */}
+              {/* Price Min (Currency-aware) */}
               <div>
-                <label htmlFor="search-min-price" className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  Preço Mínimo (Kz)
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="search-min-price" className="block text-[10px] font-bold uppercase text-slate-500">
+                    Preço Mínimo ({filterState.currency && filterState.currency !== 'todas' ? filterState.currency : 'AOA'})
+                  </label>
+                  <select
+                    aria-label="Moeda do filtro"
+                    value={filterState.currency || 'todas'}
+                    onChange={(e) =>
+                      onFilterChange({ currency: e.target.value as 'todas' | 'AOA' | 'USD' | 'EUR' })
+                    }
+                    className="text-[10px] font-bold text-[#0052A5] bg-transparent focus:outline-hidden cursor-pointer"
+                  >
+                    <option value="todas">Todas</option>
+                    <option value="AOA">AOA</option>
+                    <option value="USD">USD</option>
+                    <option value="EUR">EUR</option>
+                  </select>
+                </div>
                 <input
                   id="search-min-price"
                   type="number"
@@ -369,10 +390,10 @@ export const HeroSearch: React.FC<HeroSearchProps> = ({
                 />
               </div>
 
-              {/* Price Max (Kz) */}
+              {/* Price Max (Currency-aware) */}
               <div>
                 <label htmlFor="search-max-price" className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                  Preço Máximo (Kz)
+                  Preço Máximo ({filterState.currency && filterState.currency !== 'todas' ? filterState.currency : 'AOA'})
                 </label>
                 <input
                   id="search-max-price"

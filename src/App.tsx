@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { dbService } from './lib/dbService';
+import { startPresenceTracking } from './lib/rtdbService';
 import { smartPropertySearch } from './lib/smartSearch';
 import {
   Property,
@@ -62,7 +63,7 @@ function MainContent({
   isLoading,
   loadBaseData,
 }: MainContentProps) {
-  const { isAdmin } = useAuth();
+  const { currentUser, isAdmin } = useAuth();
   const { openAuthModal } = useFavoritesAndAlerts();
 
   // Active View and Modals
@@ -73,23 +74,74 @@ function MainContent({
   const [attachedChatProperty, setAttachedChatProperty] = useState<Property | null>(null);
   const [legalModalType, setLegalModalType] = useState<'terms' | 'privacy' | null>(null);
 
-  // Filter State
-  const [filters, setFilters] = useState<FilterState>({
-    dealType: 'todos',
-    category: '',
-    province: '',
-    municipality: '',
-    bedrooms: 'todos',
-    minPrice: '',
-    maxPrice: '',
-    keyword: '',
-    bathrooms: '',
-    sortBy: 'recent',
+  // Filter State (initialized from URL params when present)
+  const [filters, setFilters] = useState<FilterState>(() => {
+    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const rawDeal = params?.get('dealType');
+    const dealType: FilterState['dealType'] =
+      rawDeal === 'venda' || rawDeal === 'arrendamento' || rawDeal === 'trespasse'
+        ? rawDeal
+        : 'todos';
+    return {
+      dealType,
+      category: params?.get('category') || '',
+      province: params?.get('province') || '',
+      municipality: params?.get('municipality') || '',
+      bedrooms: 'todos',
+      currency: 'todas',
+      minPrice: '',
+      maxPrice: '',
+      keyword: params?.get('q') || '',
+      bathrooms: '',
+      sortBy: 'recent',
+    };
   });
 
-  const [sortOption, setSortOption] = useState<'recent' | 'price_asc' | 'price_desc'>('recent');
+  const [visibleCount, setVisibleCount] = useState(12);
 
-  // Filter properties with Smart Fuzzy Search & Multi-criteria
+  // Sync URL query params for shareable filters & direct property links (?property=<id>)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (filters.keyword.trim()) params.set('q', filters.keyword.trim());
+    else params.delete('q');
+    if (filters.dealType !== 'todos') params.set('dealType', filters.dealType);
+    else params.delete('dealType');
+    if (filters.province) params.set('province', filters.province);
+    else params.delete('province');
+    if (filters.category) params.set('category', filters.category);
+    else params.delete('category');
+    if (selectedProperty) params.set('property', selectedProperty.id);
+    else params.delete('property');
+
+    const next = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+    window.history.replaceState({}, '', next);
+  }, [filters.keyword, filters.dealType, filters.province, filters.category, selectedProperty]);
+
+  // Open property from ?property=<id> once catalog loads
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const propId = params.get('property');
+    if (propId && !selectedProperty && properties.length > 0) {
+      const found = properties.find((p) => p.id === propId);
+      if (found) setSelectedProperty(found);
+    }
+  }, [properties, selectedProperty]);
+
+  // Reset pagination whenever filters change
+  useEffect(() => {
+    setVisibleCount(12);
+  }, [filters]);
+
+  // Track ephemeral online presence in Realtime Database for authenticated users
+  useEffect(() => {
+    if (!currentUser || currentUser.isAnonymous) return;
+    return startPresenceTracking(currentUser.uid, {
+      isAdmin,
+      displayName: currentUser.displayName || currentUser.email || 'Utilizador',
+    });
+  }, [currentUser, isAdmin]);
+
+  // Filter properties with Smart Fuzzy Search & Currency-Aware Multi-criteria
   const filteredProperties = useMemo(() => {
     let list = (properties || []).filter((item) => {
       if (!item) return false;
@@ -98,7 +150,7 @@ function MainContent({
         return false;
       }
       // Category
-      if (filters.category && item.category !== filters.category) {
+      if (filters.category && item.category !== filters.category && item.categorySlug !== filters.category) {
         return false;
       }
       // Province
@@ -122,19 +174,24 @@ function MainContent({
           if (itemBeds !== Number(filters.bedrooms)) return false;
         }
       }
-      // Min Price
+      // Currency-aware price filter
+      const hasPriceBound = filters.minPrice !== '' || filters.maxPrice !== '';
+      if (filters.currency && filters.currency !== 'todas' && item.currency !== filters.currency) {
+        return false;
+      }
+      if (hasPriceBound && (!filters.currency || filters.currency === 'todas') && item.currency !== 'AOA') {
+        return false;
+      }
       const itemPrice = typeof item.price === 'number' ? item.price : 0;
       if (filters.minPrice !== '' && itemPrice < Number(filters.minPrice)) {
         return false;
       }
-      // Max Price
       if (filters.maxPrice !== '' && itemPrice > Number(filters.maxPrice)) {
         return false;
       }
       return true;
     });
 
-    // Smart fuzzy search across title, code, neighborhood, typology, condominium, features
     if (filters.keyword && filters.keyword.trim()) {
       list = smartPropertySearch(list, filters.keyword);
     }
@@ -142,16 +199,18 @@ function MainContent({
     return list;
   }, [properties, filters]);
 
-  // Sort properties
+  // Sort properties using single filters.sortBy source of truth
   const sortedProperties = useMemo(() => {
     const list = [...filteredProperties];
-    if (sortOption === 'price_asc') {
+    if (filters.sortBy === 'price_asc') {
       return list.sort((a, b) => (a.price || 0) - (b.price || 0));
     }
-    if (sortOption === 'price_desc') {
+    if (filters.sortBy === 'price_desc') {
       return list.sort((a, b) => (b.price || 0) - (a.price || 0));
     }
-    // Default 'recent'
+    if (filters.sortBy === 'area_desc') {
+      return list.sort((a, b) => (b.area || 0) - (a.area || 0));
+    }
     return list.sort((a, b) => {
       const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
       const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
@@ -159,7 +218,17 @@ function MainContent({
       const validB = isNaN(timeB) ? 0 : timeB;
       return validB - validA;
     });
-  }, [filteredProperties, sortOption]);
+  }, [filteredProperties, filters.sortBy]);
+
+  const availableCount = useMemo(
+    () => sortedProperties.filter((p) => p.status === 'disponivel').length,
+    [sortedProperties]
+  );
+
+  const visibleProperties = useMemo(
+    () => sortedProperties.slice(0, visibleCount),
+    [sortedProperties, visibleCount]
+  );
 
   const handleFilterChange = (newValues: Partial<FilterState>) => {
     setFilters((prev) => ({ ...prev, ...newValues }));
@@ -172,6 +241,7 @@ function MainContent({
       province: '',
       municipality: '',
       bedrooms: 'todos',
+      currency: 'todas',
       minPrice: '',
       maxPrice: '',
       keyword: '',
@@ -312,8 +382,8 @@ function MainContent({
                   Imóveis Recentes Publicados
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                  Apresentando {sortedProperties.length}{' '}
-                  {sortedProperties.length === 1 ? 'imóvel disponível' : 'imóveis disponíveis'} em Angola
+                  Apresentando {availableCount}{' '}
+                  {availableCount === 1 ? 'imóvel disponível' : 'imóveis disponíveis'} em Angola
                 </p>
               </div>
 
@@ -324,13 +394,16 @@ function MainContent({
                 </label>
                 <select
                   id="sort-select"
-                  value={sortOption}
-                  onChange={(e) => setSortOption(e.target.value as any)}
+                  value={filters.sortBy}
+                  onChange={(e) =>
+                    handleFilterChange({ sortBy: e.target.value as FilterState['sortBy'] })
+                  }
                   className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-amber-500 shadow-xs cursor-pointer"
                 >
                   <option value="recent">Mais Recentes</option>
                   <option value="price_asc">Menor Preço</option>
                   <option value="price_desc">Maior Preço</option>
+                  <option value="area_desc">Maior Área</option>
                 </select>
               </div>
             </div>
@@ -394,17 +467,31 @@ function MainContent({
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                {sortedProperties.map((prop) => (
-                  <PropertyCard
-                    key={prop.id}
-                    property={prop}
-                    onSelect={(p) => setSelectedProperty(p)}
-                    agencyPhone={settings.phone}
-                    agencyWhatsapp={settings.whatsapp}
-                  />
-                ))}
-              </div>
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {visibleProperties.map((prop) => (
+                    <PropertyCard
+                      key={prop.id}
+                      property={prop}
+                      onSelect={(p) => setSelectedProperty(p)}
+                      agencyPhone={settings.phone}
+                      agencyWhatsapp={settings.whatsapp}
+                    />
+                  ))}
+                </div>
+
+                {sortedProperties.length > visibleCount && (
+                  <div className="mt-10 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((prev) => prev + 12)}
+                      className="px-6 py-3 rounded-xl bg-slate-900 hover:bg-[#0052A5] text-white text-xs font-bold uppercase tracking-wider shadow-md transition-all cursor-pointer"
+                    >
+                      Carregar mais imóveis ({sortedProperties.length - visibleCount} restantes)
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </section>
 
@@ -700,6 +787,8 @@ function MainContent({
         onClearAttachedProperty={() => setAttachedChatProperty(null)}
         agencyPhone={settings.phone}
         agencyWhatsapp={settings.whatsapp}
+        catalogProperties={properties}
+        siteSettings={settings}
       />
 
       {/* Legal & Terms Modal */}
@@ -809,7 +898,7 @@ function MainApp() {
   }, [isLoading]);
 
   return (
-    <FavoritesAndAlertsProvider catalogProperties={properties}>
+    <FavoritesAndAlertsProvider>
       <MainContent
         properties={properties}
         categories={categories}

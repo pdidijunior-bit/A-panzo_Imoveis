@@ -83,14 +83,20 @@ export const PropertyCard: React.FC<PropertyCardProps> = ({
             className={`text-[11px] font-bold uppercase tracking-wider px-3 py-1 rounded-full shadow-md ${
               property.dealType === 'venda'
                 ? 'bg-[#0052A5] text-white'
+                : property.dealType === 'trespasse'
+                ? 'bg-amber-600 text-white'
                 : 'bg-emerald-600 text-white'
             }`}
           >
-            {property.dealType === 'venda' ? 'Venda' : 'Arrendamento'}
+            {property.dealType === 'venda'
+              ? 'Venda'
+              : property.dealType === 'trespasse'
+              ? 'Trespasse'
+              : 'Arrendamento'}
           </span>
 
           <div className="flex items-center gap-1.5">
-            {property.videoUrl && (
+            {(property.hasVideo || property.videoUrl) && (
               <span className="p-1.5 rounded-full bg-slate-900/80 text-white backdrop-blur-xs flex items-center justify-center">
                 <Video className="w-3.5 h-3.5 text-blue-300" />
               </span>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   MapPin,
@@ -48,6 +48,28 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
 
   const { isFavorite, toggleFavorite, openCreateAlertModal } = useFavoritesAndAlerts();
 
+  useEffect(() => {
+    setActiveImageIndex(0);
+    setActiveMediaTab('photos');
+    setIsFullscreenPhoto(false);
+    setCopied(false);
+  }, [property?.id]);
+
+  useEffect(() => {
+    if (!property) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isFullscreenPhoto) {
+          setIsFullscreenPhoto(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [property, isFullscreenPhoto, onClose]);
+
   if (!property) return null;
 
   const favorited = isFavorite(property.id);
@@ -68,28 +90,25 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
     : ['https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&fm=webp&w=1200&q=82'];
 
   const handleShare = () => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('property', property.id);
     if (navigator.clipboard) {
-      navigator.clipboard.writeText(window.location.href);
+      navigator.clipboard.writeText(url.toString());
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }
   };
 
   const parsedVideo = parseVideoSource(property.videoUrl);
+  const hasValidVideo = parsedVideo.type !== 'none';
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-2 sm:p-6 animate-in fade-in duration-200">
-      {/* Floating mobile close button (high priority touch, iOS safe area safe) */}
-      <button
-        type="button"
-        onClick={onClose}
-        className="fixed top-[max(0.85rem,env(safe-area-inset-top,14px))] right-[max(0.85rem,env(safe-area-inset-right,14px))] sm:hidden z-[99999] min-w-[48px] min-h-[48px] p-3 rounded-full bg-slate-950/95 hover:bg-black active:scale-90 text-white border-2 border-white/40 shadow-2xl flex items-center justify-center cursor-pointer touch-manipulation"
-        aria-label="Fechar Janela"
-        title="Fechar"
-      >
-        <X className="w-5 h-5 text-white" />
-      </button>
-
+    <div
+      className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-2 sm:p-6 animate-in fade-in duration-200"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="relative w-full max-w-4xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl overflow-hidden my-auto border border-slate-200 flex flex-col max-h-[92dvh] sm:max-h-[90vh]">
         {/* Modal Top Bar */}
         <div className="px-4 sm:px-5 py-3 border-b border-slate-100 flex items-center justify-between bg-white/95 sm:bg-slate-50/90 backdrop-blur-md sticky top-0 z-30 pt-[max(0.75rem,env(safe-area-inset-top,12px))]">
@@ -154,7 +173,7 @@ export const PropertyDetailModal: React.FC<PropertyDetailModalProps> = ({
           {/* Media Player / Carousel */}
           <div className="space-y-2">
             {/* Tabs for Photos / Video */}
-            {property.hasVideo && (
+            {hasValidVideo && (
               <div className="flex items-center gap-2 mb-2 sticky top-0 z-30 bg-white/95 backdrop-blur-xs py-1">
                 <button
                   onClick={() => setActiveMediaTab('photos')}

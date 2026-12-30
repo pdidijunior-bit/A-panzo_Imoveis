@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { X, Bell, Check, Sparkles, Filter, AlertCircle, ArrowRight } from 'lucide-react';
-import { Category, LocationConfig, Property } from '../types';
+import { Category, CurrencyCode, LocationConfig, Property } from '../types';
 import { useFavoritesAndAlerts } from '../context/FavoritesAndAlertsContext';
 import { dbService } from '../lib/dbService';
-import { formatNumber } from '../lib/formatters';
+import { formatCurrency } from '../lib/formatters';
 
 interface CreateAlertModalProps {
   categories: Category[];
@@ -29,23 +29,29 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
   const [province, setProvince] = useState('');
   const [municipality, setMunicipality] = useState('');
   const [bedrooms, setBedrooms] = useState('todos');
+  const [currency, setCurrency] = useState<CurrencyCode>('AOA');
   const [minPrice, setMinPrice] = useState<number | ''>('');
   const [maxPrice, setMaxPrice] = useState<number | ''>('');
   const [keyword, setKeyword] = useState('');
   const [notifyChannel, setNotifyChannel] = useState<'app' | 'whatsapp' | 'email'>('app');
   const [isSaving, setIsSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [hasCustomName, setHasCustomName] = useState(false);
 
   // Pre-fill from current active filters when opened
   useEffect(() => {
     if (isCreateAlertModalOpen) {
       setSavedSuccess(false);
+      setHasCustomName(false);
       if (prefilledAlertFilters) {
         setDealType(prefilledAlertFilters.dealType || 'todos');
         setCategory(prefilledAlertFilters.category || '');
         setProvince(prefilledAlertFilters.province || '');
         setMunicipality(prefilledAlertFilters.municipality || '');
         setBedrooms(prefilledAlertFilters.bedrooms || 'todos');
+        if (prefilledAlertFilters.currency && prefilledAlertFilters.currency !== 'todas') {
+          setCurrency(prefilledAlertFilters.currency);
+        }
         setMinPrice(prefilledAlertFilters.minPrice || '');
         setMaxPrice(prefilledAlertFilters.maxPrice || '');
         setKeyword(prefilledAlertFilters.keyword || '');
@@ -53,9 +59,9 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
     }
   }, [isCreateAlertModalOpen, prefilledAlertFilters]);
 
-  // Auto-generate a descriptive alert name if empty
+  // Auto-generate descriptive alert name unless user typed a custom one
   useEffect(() => {
-    if (!name || name.startsWith('Alerta:')) {
+    if (!hasCustomName) {
       const parts: string[] = [];
       if (dealType && dealType !== 'todos') {
         parts.push(dealType === 'venda' ? 'Compra' : dealType === 'arrendamento' ? 'Arrendamento' : 'Trespasse');
@@ -75,15 +81,15 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
         parts.push(`em ${province}`);
       }
       if (maxPrice) {
-        parts.push(`até ${formatNumber(Number(maxPrice))} Kz`);
+        parts.push(`até ${formatCurrency(Number(maxPrice), currency)}`);
       }
       setName(parts.length > 0 ? parts.join(' • ') : 'Alerta Personalizado');
     }
-  }, [dealType, category, province, municipality, bedrooms, maxPrice, categories]);
+  }, [dealType, category, province, municipality, bedrooms, maxPrice, currency, categories, hasCustomName]);
 
   if (!isCreateAlertModalOpen) return null;
 
-  // Calculate live matching count in current catalog
+  // Calculate live matching count in current catalog (currency-aware)
   const matchingPropertiesCount = (catalogProperties || []).filter((p) => {
     return dbService.matchesAlert(p, {
       id: 'temp',
@@ -94,6 +100,7 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
       province,
       municipality,
       bedrooms,
+      currency,
       minPrice,
       maxPrice,
       keyword,
@@ -122,6 +129,7 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
         province,
         municipality,
         bedrooms,
+        currency,
         minPrice: minPrice ? Number(minPrice) : '',
         maxPrice: maxPrice ? Number(maxPrice) : '',
         keyword: keyword.trim(),
@@ -220,7 +228,10 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
                   type="text"
                   required
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setHasCustomName(true);
+                    setName(e.target.value);
+                  }}
                   placeholder="Ex: Apartamento T3 no Kilamba até 50M Kz"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-amber-500 focus:outline-none"
                 />
@@ -306,34 +317,48 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
                 </div>
               </div>
 
-              {/* Bedrooms & Price */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Bedrooms, Currency & Price */}
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Tipologia (Quartos)
+                    Tipologia
                   </label>
                   <select
                     value={bedrooms}
                     onChange={(e) => setBedrooms(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-amber-500 focus:outline-none"
                   >
-                    <option value="todos">Qualquer tipologia</option>
-                    <option value="1">T1 (1 Quarto)</option>
-                    <option value="2">T2 (2 Quartos)</option>
-                    <option value="3">T3 (3 Quartos)</option>
-                    <option value="4">T4 (4 Quartos)</option>
-                    <option value="5+">T5 ou superior</option>
+                    <option value="todos">Qualquer</option>
+                    <option value="1">T1</option>
+                    <option value="2">T2</option>
+                    <option value="3">T3</option>
+                    <option value="4">T4</option>
+                    <option value="5+">T5+</option>
                   </select>
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Preço Mínimo (Kz)
+                    Moeda
+                  </label>
+                  <select
+                    value={currency}
+                    onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-sm focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  >
+                    <option value="AOA">AOA (Kz)</option>
+                    <option value="USD">USD ($)</option>
+                    <option value="EUR">EUR (€)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Mínimo ({currency})
                   </label>
                   <input
                     type="number"
                     min="0"
-                    step="50000"
                     placeholder="Sem mínimo"
                     value={minPrice}
                     onChange={(e) =>
@@ -345,12 +370,11 @@ export const CreateAlertModal: React.FC<CreateAlertModalProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Preço Máximo (Kz)
+                    Máximo ({currency})
                   </label>
                   <input
                     type="number"
                     min="0"
-                    step="50000"
                     placeholder="Sem teto"
                     value={maxPrice}
                     onChange={(e) =>

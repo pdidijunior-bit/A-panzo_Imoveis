@@ -1,454 +1,318 @@
-import React, { createContext, useContext, useEffect, useState, useMemo } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
 import { useAuth } from './AuthContext';
 import { dbService } from '../lib/dbService';
-import { Property, PropertyAlert, AlertNotification, FilterState } from '../types';
+import type { AlertNotification, Favorite, FilterState, Property, PropertyAlert } from '../types';
+
+const GUEST_FAVORITES_KEY = 'apanzo_guest_favorites';
+
+export type DashboardTab = 'favorites' | 'alerts' | 'notifications' | 'profile';
 
 interface FavoritesAndAlertsContextType {
   // Favorites
   favoriteIds: string[];
-  isFavorite: (propertyId: string) => boolean;
-  toggleFavorite: (property: Property) => Promise<void>;
   favoriteCount: number;
-
-  // Alerts
+  favoritesCount: number;
+  isFavorite: (propertyId: string) => boolean;
+  toggleFavorite: (propertyOrId: string | Property) => Promise<void>;
+  // Alerts & notifications
   alerts: PropertyAlert[];
-  createAlert: (alertData: Omit<PropertyAlert, 'id' | 'userId' | 'createdAt'>) => Promise<void>;
-  deleteAlert: (alertId: string) => Promise<void>;
-  toggleAlertActive: (alertId: string) => Promise<void>;
-  activeAlertsCount: number;
-
-  // Notifications
   notifications: AlertNotification[];
   unreadCount: number;
+  unreadNotificationsCount: number;
+  saveAlert: (alert: Omit<PropertyAlert, 'id' | 'createdAt' | 'userId'>, existingId?: string) => Promise<string>;
+  createAlert: (alert: Omit<PropertyAlert, 'id' | 'createdAt' | 'userId'>) => Promise<string>;
+  deleteAlert: (alertId: string) => Promise<void>;
+  toggleAlertActive: (alertId: string, active?: boolean) => Promise<void>;
+  toggleAlert: (alertId: string, active?: boolean) => Promise<void>;
   markNotificationRead: (notificationId: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
   deleteNotification: (notificationId: string) => Promise<void>;
-
-  // User Dashboard State
+  getMatchingPropertiesForAlert: (alert: PropertyAlert, properties: Property[]) => Property[];
+  evaluateNewPropertyAgainstAlerts: (property: Property) => Promise<void>;
+  // Shared modal UI controls used across Navbar, HeroSearch, PropertyDetailModal, NotificationDropdown
   isUserDashboardOpen: boolean;
   setIsUserDashboardOpen: (open: boolean) => void;
-  openUserDashboard: (tab?: 'favorites' | 'alerts' | 'notifications' | 'profile') => void;
-  dashboardTab: 'favorites' | 'alerts' | 'notifications' | 'profile';
-  setDashboardTab: (tab: 'favorites' | 'alerts' | 'notifications' | 'profile') => void;
-
-  // Create Alert Modal State
+  dashboardTab: DashboardTab;
+  setDashboardTab: (tab: DashboardTab) => void;
+  openUserDashboard: (tab?: DashboardTab) => void;
+  isCreateAlertOpen: boolean;
+  setIsCreateAlertOpen: (open: boolean) => void;
   isCreateAlertModalOpen: boolean;
   setIsCreateAlertModalOpen: (open: boolean) => void;
-  openCreateAlertModal: (prefill?: Partial<FilterState>) => void;
+  createAlertInitialFilters: Partial<FilterState> | null;
   prefilledAlertFilters: Partial<FilterState> | null;
-
-  // Auth Modal State
+  openCreateAlertModal: (initialFilters?: Partial<FilterState>) => void;
   isAuthModalOpen: boolean;
   setIsAuthModalOpen: (open: boolean) => void;
-  authModalPrompt: string;
+  authModalPrompt: string | undefined;
   authModalMode: 'login' | 'signup';
-  openAuthModal: (prompt?: string, onSuccess?: () => void, mode?: 'login' | 'signup') => void;
   authSuccessCallback: (() => void) | null;
-
-  // Selected property for viewing
-  inspectProperty: (property: Property) => void;
-  selectedPropertyForInspection: Property | null;
-  clearInspectedProperty: () => void;
+  openAuthModal: (options?: {
+    prompt?: string;
+    mode?: 'login' | 'signup';
+    onSuccess?: () => void;
+  } | string) => void;
 }
 
-const FavoritesAndAlertsContext = createContext<FavoritesAndAlertsContextType | undefined>(undefined);
+const FavoritesAndAlertsContext = createContext<FavoritesAndAlertsContextType | null>(null);
 
-const LOCAL_STORAGE_FAVORITES_KEY = 'alianca_favorites_v1';
-const LOCAL_STORAGE_ALERTS_KEY = 'alianca_alerts_v1';
-const LOCAL_STORAGE_NOTIFS_KEY = 'alianca_notifications_v1';
+export const useFavoritesAndAlerts = () => {
+  const ctx = useContext(FavoritesAndAlertsContext);
+  if (!ctx) {
+    throw new Error('useFavoritesAndAlerts deve ser usado dentro de FavoritesAndAlertsProvider');
+  }
+  return ctx;
+};
 
-export const FavoritesAndAlertsProvider: React.FC<{
-  children: React.ReactNode;
-  catalogProperties: Property[];
-}> = ({ children, catalogProperties }) => {
+function readGuestFavorites(): string[] {
+  try {
+    const raw = window.localStorage.getItem(GUEST_FAVORITES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export const FavoritesAndAlertsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { currentUser } = useAuth();
+  const isAuthenticatedUser = Boolean(currentUser && !currentUser.isAnonymous);
+  const uid = isAuthenticatedUser ? currentUser!.uid : '';
 
-  // Local states for offline/guest mode or initial render
-  const [localFavoriteIds, setLocalFavoriteIds] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem(LOCAL_STORAGE_FAVORITES_KEY);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [guestFavoriteIds, setGuestFavoriteIds] = useState<string[]>(() =>
+    typeof window !== 'undefined' ? readGuestFavorites() : []
+  );
+  const [dbFavorites, setDbFavorites] = useState<Favorite[]>([]);
+  const [alerts, setAlerts] = useState<PropertyAlert[]>([]);
+  const [notifications, setNotifications] = useState<AlertNotification[]>([]);
 
-  const [localAlerts, setLocalAlerts] = useState<PropertyAlert[]>(() => {
-    try {
-      const saved = localStorage.getItem(LOCAL_STORAGE_ALERTS_KEY);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-
-  const [localNotifications, setLocalNotifications] = useState<AlertNotification[]>(() => {
-    try {
-      const saved = localStorage.getItem(LOCAL_STORAGE_NOTIFS_KEY);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-
-  // Database-synced states (active when logged in)
-  const [dbFavorites, setDbFavorites] = useState<{ id: string; propertyId: string }[]>([]);
-  const [dbAlerts, setDbAlerts] = useState<PropertyAlert[]>([]);
-  const [dbNotifications, setDbNotifications] = useState<AlertNotification[]>([]);
-
-  // UI state
-  const [isUserDashboardOpen, setIsUserDashboardOpen] = useState<boolean>(false);
-  const [dashboardTab, setDashboardTab] = useState<'favorites' | 'alerts' | 'notifications' | 'profile'>('favorites');
-  const [isCreateAlertModalOpen, setIsCreateAlertModalOpen] = useState<boolean>(false);
-  const [prefilledAlertFilters, setPrefilledAlertFilters] = useState<Partial<FilterState> | null>(null);
-  const [selectedPropertyForInspection, setSelectedPropertyForInspection] = useState<Property | null>(null);
-
-  // Auth modal trigger state
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
-  const [authModalPrompt, setAuthModalPrompt] = useState<string>('');
-  const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('login');
+  // Modal UI state
+  const [isUserDashboardOpen, setIsUserDashboardOpen] = useState(false);
+  const [dashboardTab, setDashboardTab] = useState<DashboardTab>('favorites');
+  const [isCreateAlertOpen, setIsCreateAlertOpen] = useState(false);
+  const [createAlertInitialFilters, setCreateAlertInitialFilters] =
+    useState<Partial<FilterState> | null>(null);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authModalPrompt, setAuthModalPrompt] = useState<string | undefined>(undefined);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('signup');
   const [authSuccessCallback, setAuthSuccessCallback] = useState<(() => void) | null>(null);
 
-  const openAuthModal = (prompt?: string, onSuccess?: () => void, mode?: 'login' | 'signup') => {
-    setAuthModalPrompt(prompt || '');
-    setAuthModalMode(mode || 'login');
-    if (onSuccess) {
-      setAuthSuccessCallback(() => onSuccess);
-    } else {
-      setAuthSuccessCallback(null);
-    }
-    setIsAuthModalOpen(true);
-  };
-
-  // Sync to localStorage
+  // Subscribe ONLY to authenticated user's private subcollections; clear completely on logout
   useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_STORAGE_FAVORITES_KEY, JSON.stringify(localFavoriteIds));
-    } catch (err) {
-      console.warn('Erro ao guardar favoritos locais:', err);
-    }
-  }, [localFavoriteIds]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_STORAGE_ALERTS_KEY, JSON.stringify(localAlerts));
-    } catch (err) {
-      console.warn('Erro ao guardar alertas locais:', err);
-    }
-  }, [localAlerts]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_STORAGE_NOTIFS_KEY, JSON.stringify(localNotifications));
-    } catch (err) {
-      console.warn('Erro ao guardar notificações locais:', err);
-    }
-  }, [localNotifications]);
-
-  // Subscribe to Database when authenticated
-  useEffect(() => {
-    if (!currentUser) {
+    if (!uid) {
       setDbFavorites([]);
-      setDbAlerts([]);
-      setDbNotifications([]);
+      setAlerts([]);
+      setNotifications([]);
       return;
     }
 
-    // Auto-sync guest favorites to Database on sign-in
-    if (localFavoriteIds.length > 0) {
-      dbService.syncLocalFavoritesToUser(currentUser.uid, localFavoriteIds).catch(() => {});
-    }
-
-    // Listen to favorites
-    const unsubFavs = dbService.subscribeFavorites(currentUser.uid, (favs) => {
-      setDbFavorites(favs);
-    });
-
-    // Listen to alerts
-    const unsubAlerts = dbService.subscribePropertyAlerts(currentUser.uid, (alrts) => {
-      setDbAlerts(alrts);
-    });
-
-    // Listen to notifications
-    const unsubNotifs = dbService.subscribeAlertNotifications(currentUser.uid, (notifs) => {
-      setDbNotifications(notifs);
-    });
+    const unsubFavs = dbService.subscribeFavorites(uid, setDbFavorites);
+    const unsubAlerts = dbService.subscribePropertyAlerts(uid, setAlerts);
+    const unsubNotifs = dbService.subscribeAlertNotifications(uid, setNotifications);
 
     return () => {
       unsubFavs();
       unsubAlerts();
       unsubNotifs();
     };
-  }, [currentUser]);
+  }, [uid]);
 
-  // Active combined values
-  const activeFavoriteIds = useMemo(() => {
-    if (currentUser) {
-      const fsIds = dbFavorites.map((f) => f.propertyId);
-      // Merge unique
-      return Array.from(new Set([...fsIds, ...localFavoriteIds]));
-    }
-    return localFavoriteIds;
-  }, [currentUser, dbFavorites, localFavoriteIds]);
+  // Isolated favoriteIds array: NEVER merge another account's local favorites after logout
+  const favoriteIds = useMemo(() => {
+    if (uid) return dbFavorites.map((f) => f.propertyId);
+    return guestFavoriteIds;
+  }, [uid, dbFavorites, guestFavoriteIds]);
 
-  const activeAlerts = useMemo(() => {
-    if (currentUser) {
-      return dbAlerts;
-    }
-    return localAlerts;
-  }, [currentUser, dbAlerts, localAlerts]);
+  const favoriteIdSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
 
-  const activeNotifications = useMemo(() => {
-    if (currentUser) {
-      return dbNotifications;
-    }
-    return localNotifications;
-  }, [currentUser, dbNotifications, localNotifications]);
+  const isFavorite = useCallback((propertyId: string) => favoriteIdSet.has(propertyId), [favoriteIdSet]);
 
-  // Check properties against active alerts in real-time
-  useEffect(() => {
-    if (!catalogProperties.length || !activeAlerts.length) return;
-
-    const activeAlertList = activeAlerts.filter((a) => a.active);
-    if (!activeAlertList.length) return;
-
-    // Check each active alert against properties
-    activeAlertList.forEach((alert) => {
-      catalogProperties.forEach((property) => {
-        if (!property) return;
-        if (dbService.matchesAlert(property, alert)) {
-          // Check if notification already exists for this alert + property
-          const notifKey = `notif_${alert.id}_${property.id}`;
-          const alreadyNotified = activeNotifications.some(
-            (n) => n.alertId === alert.id && n.propertyId === property.id
-          );
-
-          if (!alreadyNotified) {
-            const newNotif: AlertNotification = {
-              id: notifKey,
-              userId: currentUser ? currentUser.uid : 'guest',
-              alertId: alert.id,
-              alertName: alert.name || 'Alerta',
-              propertyId: property.id,
-              propertyTitle: property.title || 'Imóvel',
-              propertyCode: property.code || '',
-              propertyPrice: typeof property.price === 'number' ? property.price : 0,
-              propertyImage: property.images && property.images[0] ? property.images[0] : '',
-              dealType: property.dealType || 'venda',
-              location: `${property.municipality || 'Luanda'}, ${property.province || 'Luanda'}`,
-              read: false,
-              createdAt: new Date().toISOString(),
-            };
-
-            if (currentUser) {
-              dbService.createAlertNotification(newNotif).catch(() => {});
-            } else {
-              setLocalNotifications((prev) => {
-                if (prev.some((n) => n.id === newNotif.id)) return prev;
-                return [newNotif, ...prev];
-              });
-            }
-          }
-        }
-      });
-    });
-  }, [catalogProperties, activeAlerts, currentUser]);
-
-  const isFavorite = (propertyId: string) => {
-    return activeFavoriteIds.includes(propertyId);
-  };
-
-  const toggleFavorite = async (property: Property) => {
-    const isCurrentlyFav = activeFavoriteIds.includes(property.id);
-
-    if (currentUser) {
-      if (isCurrentlyFav) {
-        await dbService.removeFavorite(currentUser.uid, property.id);
-        setLocalFavoriteIds((prev) => prev.filter((id) => id !== property.id));
-      } else {
-        await dbService.addFavorite(currentUser.uid, property.id);
-        setLocalFavoriteIds((prev) => [...prev, property.id]);
-      }
-    } else {
-      if (isCurrentlyFav) {
-        setLocalFavoriteIds((prev) => prev.filter((id) => id !== property.id));
-      } else {
-        setLocalFavoriteIds((prev) => [...prev, property.id]);
-        openAuthModal(
-          'Para manter este imóvel guardado na sua conta e aceder em qualquer dispositivo móvel ou computador, crie a sua conta gratuita.'
-        );
-      }
-    }
-  };
-
-  const createAlert = async (alertData: Omit<PropertyAlert, 'id' | 'userId' | 'createdAt'>) => {
-    const newAlert: PropertyAlert = {
-      ...alertData,
-      id: `alert-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`,
-      userId: currentUser ? currentUser.uid : 'guest',
-      createdAt: new Date().toISOString(),
-    };
-
-    if (currentUser) {
-      await dbService.savePropertyAlert(newAlert);
-    } else {
-      setLocalAlerts((prev) => [newAlert, ...prev]);
-    }
-
-    // Immediately trigger matching check for this new alert
-    catalogProperties.forEach((property) => {
-      if (dbService.matchesAlert(property, newAlert)) {
-        const notif: AlertNotification = {
-          id: `notif_${newAlert.id}_${property.id}`,
-          userId: currentUser ? currentUser.uid : 'guest',
-          alertId: newAlert.id,
-          alertName: newAlert.name || 'Alerta',
-          propertyId: property.id,
-          propertyTitle: property.title || 'Imóvel',
-          propertyCode: property.code || '',
-          propertyPrice: typeof property.price === 'number' ? property.price : 0,
-          propertyImage: property.images?.[0] || '',
-          dealType: property.dealType || 'venda',
-          location: `${property.municipality || 'Luanda'}, ${property.province || 'Luanda'}`,
-          read: false,
-          createdAt: new Date().toISOString(),
-        };
-
-        if (currentUser) {
-          dbService.createAlertNotification(notif).catch(() => {});
+  const toggleFavorite = useCallback(
+    async (propertyOrId: string | Property) => {
+      const propertyId = typeof propertyOrId === 'string' ? propertyOrId : propertyOrId?.id;
+      if (!propertyId) return;
+      if (uid) {
+        if (favoriteIdSet.has(propertyId)) {
+          await dbService.removeFavorite(uid, propertyId);
         } else {
-          setLocalNotifications((prev) => [notif, ...prev]);
+          await dbService.addFavorite(uid, propertyId);
         }
+        return;
       }
-    });
-  };
 
-  const deleteAlert = async (alertId: string) => {
-    if (currentUser) {
-      await dbService.deletePropertyAlert(alertId);
-    } else {
-      setLocalAlerts((prev) => prev.filter((a) => a.id !== alertId));
-    }
-  };
+      setGuestFavoriteIds((prev) => {
+        const next = prev.includes(propertyId)
+          ? prev.filter((id) => id !== propertyId)
+          : [...prev, propertyId];
+        try {
+          window.localStorage.setItem(GUEST_FAVORITES_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore quota errors
+        }
+        return next;
+      });
+    },
+    [uid, favoriteIdSet]
+  );
 
-  const toggleAlertActive = async (alertId: string) => {
-    const currentAlert = activeAlerts.find((a) => a.id === alertId);
-    if (!currentAlert) return;
+  const openAuthModal = useCallback(
+    (
+      options?:
+        | { prompt?: string; mode?: 'login' | 'signup'; onSuccess?: () => void }
+        | string
+    ) => {
+      if (typeof options === 'string') {
+        setAuthModalPrompt(options);
+        setAuthModalMode('login');
+        setAuthSuccessCallback(null);
+      } else {
+        setAuthModalPrompt(options?.prompt);
+        setAuthModalMode(options?.mode || 'signup');
+        setAuthSuccessCallback(() => options?.onSuccess || null);
+      }
+      setIsAuthModalOpen(true);
+    },
+    []
+  );
 
-    if (currentUser) {
-      await dbService.togglePropertyAlertActive(alertId, currentAlert.active);
-    } else {
-      setLocalAlerts((prev) =>
-        prev.map((a) => (a.id === alertId ? { ...a, active: !a.active } : a))
-      );
-    }
-  };
-
-  const markNotificationRead = async (notificationId: string) => {
-    if (currentUser) {
-      await dbService.markNotificationRead(notificationId);
-    } else {
-      setLocalNotifications((prev) =>
-        prev.map((n) => (n.id === notificationId ? { ...n, read: true } : n))
-      );
-    }
-  };
-
-  const markAllNotificationsRead = async () => {
-    const unreadIds = activeNotifications.filter((n) => !n.read).map((n) => n.id);
-    if (!unreadIds.length) return;
-
-    if (currentUser) {
-      await dbService.markAllNotificationsRead(currentUser.uid, unreadIds);
-    } else {
-      setLocalNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    }
-  };
-
-  const deleteNotification = async (notificationId: string) => {
-    if (currentUser) {
-      await dbService.deleteNotification(notificationId);
-    } else {
-      setLocalNotifications((prev) => prev.filter((n) => n.id !== notificationId));
-    }
-  };
-
-  const openUserDashboard = (tab?: 'favorites' | 'alerts' | 'notifications' | 'profile') => {
-    if (tab) setDashboardTab(tab);
+  const openUserDashboard = useCallback((tab: DashboardTab = 'favorites') => {
+    setDashboardTab(tab);
     setIsUserDashboardOpen(true);
+  }, []);
+
+  const openCreateAlertModal = useCallback(
+    (initialFilters?: Partial<FilterState>) => {
+      if (!uid) {
+        openAuthModal({
+          prompt: 'Crie uma conta ou inicie sessão para guardar alertas personalizados.',
+          mode: 'login',
+          onSuccess: () => {
+            setCreateAlertInitialFilters(initialFilters || null);
+            setIsCreateAlertOpen(true);
+          },
+        });
+        return;
+      }
+      setCreateAlertInitialFilters(initialFilters || null);
+      setIsCreateAlertOpen(true);
+    },
+    [uid, openAuthModal]
+  );
+
+  const saveAlert = useCallback(
+    async (
+      alert: Omit<PropertyAlert, 'id' | 'createdAt' | 'userId'>,
+      existingId?: string
+    ): Promise<string> => {
+      if (!uid) {
+        throw new Error('Inicie sessão para criar alertas de imóveis.');
+      }
+      return dbService.savePropertyAlert({ ...alert, userId: uid }, existingId);
+    },
+    [uid]
+  );
+
+  const deleteAlert = useCallback(
+    async (alertId: string) => {
+      if (!uid) return;
+      await dbService.deletePropertyAlert(alertId, uid);
+    },
+    [uid]
+  );
+
+  const toggleAlertActive = useCallback(
+    async (alertId: string, active?: boolean) => {
+      if (!uid) return;
+      const nextActive =
+        typeof active === 'boolean'
+          ? active
+          : !(alerts.find((a) => a.id === alertId)?.active ?? false);
+      await dbService.togglePropertyAlertActive(alertId, nextActive, uid);
+    },
+    [uid, alerts]
+  );
+
+  const markNotificationRead = useCallback(
+    async (notificationId: string) => {
+      if (!uid) return;
+      await dbService.markNotificationRead(notificationId, uid);
+    },
+    [uid]
+  );
+
+  const markAllNotificationsRead = useCallback(async () => {
+    if (!uid) return;
+    await dbService.markAllNotificationsRead(uid);
+  }, [uid]);
+
+  const deleteNotification = useCallback(
+    async (notificationId: string) => {
+      if (!uid) return;
+      await dbService.deleteNotification(notificationId, uid);
+    },
+    [uid]
+  );
+
+  const getMatchingPropertiesForAlert = useCallback(
+    (alert: PropertyAlert, properties: Property[]) =>
+      properties.filter((p) => dbService.matchesAlert(p, alert)),
+    []
+  );
+
+  const evaluateNewPropertyAgainstAlerts = useCallback(async (property: Property) => {
+    if (!property?.id) return;
+    await dbService.triggerAlertNotifications(property.id);
+  }, []);
+
+  const unreadCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
+  const value: FavoritesAndAlertsContextType = {
+    favoriteIds,
+    favoriteCount: favoriteIds.length,
+    favoritesCount: favoriteIds.length,
+    isFavorite,
+    toggleFavorite,
+    alerts,
+    notifications,
+    unreadCount,
+    unreadNotificationsCount: unreadCount,
+    saveAlert,
+    createAlert: saveAlert,
+    deleteAlert,
+    toggleAlertActive,
+    toggleAlert: toggleAlertActive,
+    markNotificationRead,
+    markAllNotificationsRead,
+    deleteNotification,
+    getMatchingPropertiesForAlert,
+    evaluateNewPropertyAgainstAlerts,
+    isUserDashboardOpen,
+    setIsUserDashboardOpen,
+    dashboardTab,
+    setDashboardTab,
+    openUserDashboard,
+    isCreateAlertOpen,
+    setIsCreateAlertOpen,
+    isCreateAlertModalOpen: isCreateAlertOpen,
+    setIsCreateAlertModalOpen: setIsCreateAlertOpen,
+    createAlertInitialFilters,
+    prefilledAlertFilters: createAlertInitialFilters,
+    openCreateAlertModal,
+    isAuthModalOpen,
+    setIsAuthModalOpen,
+    authModalPrompt,
+    authModalMode,
+    authSuccessCallback,
+    openAuthModal,
   };
-
-  const openCreateAlertModal = (prefill?: Partial<FilterState>) => {
-    if (prefill) {
-      setPrefilledAlertFilters(prefill);
-    } else {
-      setPrefilledAlertFilters(null);
-    }
-    setIsCreateAlertModalOpen(true);
-  };
-
-  const inspectProperty = (property: Property) => {
-    setSelectedPropertyForInspection(property);
-  };
-
-  const clearInspectedProperty = () => {
-    setSelectedPropertyForInspection(null);
-  };
-
-  const unreadCount = useMemo(() => {
-    return activeNotifications.filter((n) => !n.read).length;
-  }, [activeNotifications]);
-
-  const activeAlertsCount = useMemo(() => {
-    return activeAlerts.filter((a) => a.active).length;
-  }, [activeAlerts]);
 
   return (
-    <FavoritesAndAlertsContext.Provider
-      value={{
-        favoriteIds: activeFavoriteIds,
-        isFavorite,
-        toggleFavorite,
-        favoriteCount: activeFavoriteIds.length,
-        alerts: activeAlerts,
-        createAlert,
-        deleteAlert,
-        toggleAlertActive,
-        activeAlertsCount,
-        notifications: activeNotifications,
-        unreadCount,
-        markNotificationRead,
-        markAllNotificationsRead,
-        deleteNotification,
-        isUserDashboardOpen,
-        setIsUserDashboardOpen,
-        openUserDashboard,
-        dashboardTab,
-        setDashboardTab,
-        isCreateAlertModalOpen,
-        setIsCreateAlertModalOpen,
-        openCreateAlertModal,
-        prefilledAlertFilters,
-        isAuthModalOpen,
-        setIsAuthModalOpen,
-        authModalPrompt,
-        authModalMode,
-        openAuthModal,
-        authSuccessCallback,
-        inspectProperty,
-        selectedPropertyForInspection,
-        clearInspectedProperty,
-      }}
-    >
+    <FavoritesAndAlertsContext.Provider value={value}>
       {children}
     </FavoritesAndAlertsContext.Provider>
   );
-};
-
-export const useFavoritesAndAlerts = () => {
-  const context = useContext(FavoritesAndAlertsContext);
-  if (!context) {
-    throw new Error('useFavoritesAndAlerts must be used within a FavoritesAndAlertsProvider');
-  }
-  return context;
 };

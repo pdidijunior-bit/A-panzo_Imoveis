@@ -30,7 +30,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   initialMode = 'signup',
   onSuccess,
 }) => {
-  const { signUpWithEmail, signInWithEmail, signInWithGoogle, authError, clearAuthError } = useAuth();
+  const { signUpWithEmail, signInWithEmail, signInWithGoogle, sendPasswordReset, authError, clearAuthError } = useAuth();
 
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
   const [name, setName] = useState('');
@@ -77,7 +77,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           return;
         }
         await signUpWithEmail(name, email, password);
-        setSuccessNotice('Conta criada com sucesso!');
+        setSuccessNotice('Conta criada com sucesso! Enviámos um link de verificação para o seu e-mail.');
       } else {
         await signInWithEmail(email, password);
         setSuccessNotice('Sessão iniciada com sucesso!');
@@ -310,6 +310,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+              {mode === 'login' && (
+                <div className="mt-1.5 text-right">
+                  <button
+                    type="button"
+                    disabled={isLoading}
+                    onClick={async () => {
+                      setLocalError(null);
+                      setSuccessNotice(null);
+                      if (!email.trim()) {
+                        setLocalError('Informe o seu e-mail acima para recuperar a senha.');
+                        return;
+                      }
+                      try {
+                        setIsLoading(true);
+                        await sendPasswordReset(email);
+                        setSuccessNotice('Enviámos um e-mail para redefinir a sua senha.');
+                      } catch (err) {
+                        setLocalError(err instanceof Error ? err.message : 'Erro ao enviar e-mail de recuperação.');
+                      } finally {
+                        setIsLoading(false);
+                      }
+                    }}
+                    className="text-[11px] font-semibold text-[#0052A5] hover:underline cursor-pointer"
+                  >
+                    Esqueci a palavra-passe
+                  </button>
+                </div>
+              )}
             </div>
 
             <button

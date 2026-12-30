@@ -1,8 +1,9 @@
 {
-  "apiKey": "AIzaSyCzaCBmHHlmc5y_JXGVvzebfF47N4C9jkA",
-  "authDomain": "a-panzo-imoveis.firebaseapp.com",
-  "projectId": "a-panzo-imoveis",
-  "storageBucket": "a-panzo-imoveis.firebasestorage.app",
-  "messagingSenderId": "61143576541",
-  "appId": "1:61143576541:web:18dd8e6d41f093fe71d034"
+  "apiKey": "AIzaSyDQdoGmxgC98WGZjQjI8wq5Wd8I4q8YKQ0",
+  "authDomain": "a-panzoimoveis.firebaseapp.com",
+  "projectId": "a-panzoimoveis",
+  "storageBucket": "a-panzoimoveis.firebasestorage.app",
+  "messagingSenderId": "924597826272",
+  "appId": "1:924597826272:web:a41509321e0e069919d685",
+  "databaseURL": "https://a-panzoimoveis-default-rtdb.firebaseio.com"
 }

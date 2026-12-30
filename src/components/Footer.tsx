@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { SiteSettings } from '../types';
+import { sanitizeUrl } from '../lib/sanitizer';
 
 interface FooterProps {
   settings: SiteSettings;
@@ -64,35 +65,47 @@ export const Footer: React.FC<FooterProps> = ({
               </span>
             </div>
 
-            {/* Social Links */}
+            {/* Social Links (configured via Admin Settings) */}
             <div className="flex items-center gap-3 pt-2">
-              <a
-                href="https://anpanzo.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="p-2 rounded-xl bg-white/10 hover:bg-[#0052A5] transition-all text-white"
-                title="Website Oficial anpanzo.com"
-              >
-                <Globe className="w-4 h-4" />
-              </a>
-              <a
-                href="https://instagram.com/a.panzocomercial"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="p-2 rounded-xl bg-white/10 hover:bg-rose-600 transition-all text-white"
-                title="Instagram @A.panzo comercial"
-              >
-                <Instagram className="w-4 h-4" />
-              </a>
-              <a
-                href="https://facebook.com/a.panzocomercial"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="p-2 rounded-xl bg-white/10 hover:bg-blue-600 transition-all text-white"
-                title="Facebook A.panzo comercial"
-              >
-                <Facebook className="w-4 h-4" />
-              </a>
+              {sanitizeUrl(settings.website, false) && (
+                <a
+                  href={sanitizeUrl(settings.website, false)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-2 rounded-xl bg-white/10 hover:bg-[#0052A5] transition-all text-white"
+                  title="Website Oficial"
+                >
+                  <Globe className="w-4 h-4" />
+                </a>
+              )}
+              {settings.instagram && (
+                <a
+                  href={
+                    sanitizeUrl(settings.instagram, false) ||
+                    `https://instagram.com/${settings.instagram.replace(/^@/, '').replace(/\s+/g, '')}`
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-2 rounded-xl bg-white/10 hover:bg-rose-600 transition-all text-white"
+                  title={`Instagram ${settings.instagram}`}
+                >
+                  <Instagram className="w-4 h-4" />
+                </a>
+              )}
+              {settings.facebook && (
+                <a
+                  href={
+                    sanitizeUrl(settings.facebook, false) ||
+                    `https://facebook.com/${settings.facebook.replace(/\s+/g, '')}`
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-2 rounded-xl bg-white/10 hover:bg-blue-600 transition-all text-white"
+                  title={`Facebook ${settings.facebook}`}
+                >
+                  <Facebook className="w-4 h-4" />
+                </a>
+              )}
             </div>
           </div>
 
@@ -129,7 +142,7 @@ export const Footer: React.FC<FooterProps> = ({
                     onClick={onOpenPartners}
                     className="hover:text-amber-300 text-amber-200/90 font-semibold transition-colors flex items-center gap-1"
                   >
-                    <span>Área de Parceiros (B2B)</span>
+                    <span>Área de Parceiros (B12)</span>
                   </button>
                 </li>
               )}

@@ -271,8 +271,19 @@ export const AboutUsModal: React.FC<AboutUsModalProps> = ({
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-400 block uppercase font-bold">Website Oficial</span>
-                  <a href="https://anpanzo.com" target="_blank" rel="noopener noreferrer" className="font-bold text-[#0052A5] hover:underline">
-                    anpanzo.com
+                  <a
+                    href={
+                      settings.website
+                        ? settings.website.startsWith('http')
+                          ? settings.website
+                          : `https://${settings.website}`
+                        : 'https://anpanzo.com'
+                    }
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-bold text-[#0052A5] hover:underline"
+                  >
+                    {settings.website || 'anpanzo.com'}
                   </a>
                 </div>
               </div>

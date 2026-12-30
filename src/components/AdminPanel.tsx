@@ -42,7 +42,10 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { dbService } from '../lib/dbService';
-import { compressImageFile, processVideoFile } from '../lib/mediaUtils';
+import { processVideoFile } from '../lib/mediaUtils';
+import { uploadSingleImageToR2 } from '../lib/uploadClient';
+import { escapeCsvCell } from '../lib/sanitizer';
+import { parseVideoSource } from '../lib/videoUtils';
 import {
   Property,
   Category,
@@ -54,6 +57,7 @@ import {
   PropertyStatus,
   PropertyCondition,
   PartnerProfile,
+  MediaItem,
 } from '../types';
 import { COMMON_FEATURES_LIST } from '../lib/defaultData';
 import { formatCurrency, normalizeCurrency } from '../lib/formatters';
@@ -78,20 +82,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const {
     currentUser,
     isAdmin,
-    isMasterAdmin,
+    adminLevel,
     signInWithGoogle,
     signOut,
     authError,
     clearAuthError,
-    loginWithMasterKey,
-    updateMasterKey,
   } = useAuth();
 
-  const [masterKeyInput, setMasterKeyInput] = useState('');
-  const [showMasterKey, setShowMasterKey] = useState(false);
-  const [newMasterKeyInput, setNewMasterKeyInput] = useState('');
-  const [newMasterKeyConfirm, setNewMasterKeyConfirm] = useState('');
-  const [masterKeyUpdateMsg, setMasterKeyUpdateMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [panelNotice, setPanelNotice] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{ message: string; onConfirm: () => Promise<void> | void } | null>(null);
+  const showNotice = (type: 'success' | 'error' | 'info', text: string) => {
+    setPanelNotice({ type, text });
+    window.setTimeout(() => {
+      setPanelNotice((prev) => (prev?.text === text ? null : prev));
+    }, 5000);
+  };
 
   const [activeTab, setActiveTab] = useState<
     'properties' | 'categories' | 'locations' | 'visuals' | 'messages' | 'institutional' | 'partners'
@@ -135,6 +140,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [propStatus, setPropStatus] = useState<PropertyStatus>('disponivel');
   const [propIsFeatured, setPropIsFeatured] = useState(false);
   const [propImages, setPropImages] = useState<string[]>([]);
+  const [propMedia, setPropMedia] = useState<MediaItem[]>([]);
   const [propVideoUrl, setPropVideoUrl] = useState('');
   const [isProcessingMedia, setIsProcessingMedia] = useState(false);
   const [mediaUploadProgress, setMediaUploadProgress] = useState<string | null>(null);
@@ -182,6 +188,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [hoursInput, setHoursInput] = useState(siteSettings.workingHours || 'Segunda a Sábado: 08:00 - 18:00');
   const [isSavingInstitutional, setIsSavingInstitutional] = useState(false);
 
+  // Sync settings form inputs whenever remote settings refresh
+  useEffect(() => {
+    setHeroTitleInput(siteSettings.heroTitle || '');
+    setHeroSubtitleInput(siteSettings.heroSubtitle || '');
+    setMarqueeInput(siteSettings.marqueeNotice || '');
+    setShowMarqueeInput(siteSettings.showMarquee ?? true);
+    setHeroBannerImageInput(siteSettings.heroBannerImage || '');
+    setCustomLogoInput(siteSettings.logoUrl || '');
+    setProfilePhotoInput(siteSettings.profilePhotoUrl || '');
+    setStoryInput(siteSettings.aboutStory || '');
+    setMissionInput(siteSettings.aboutMission || '');
+    setVisionInput(siteSettings.aboutVision || '');
+    setPhoneInput(siteSettings.phone || '+244 925 883 080');
+    setPhone2Input(siteSettings.phone2 || '+244 928 771 808');
+    setPhone3Input(siteSettings.phone3 && !siteSettings.phone3.includes('952') ? siteSettings.phone3 : '');
+    setWhatsappInput(siteSettings.whatsapp || '+244 925 883 080');
+    setEmailInput(siteSettings.email || 'comercial@anpanzo.com');
+    setEmail2Input(siteSettings.email2 || 'ap.imobiliaria1985@gmail.com');
+    setWebsiteInput(siteSettings.website || 'anpanzo.com');
+    setInstagramInput(siteSettings.instagram || '@A.panzo comercial');
+    setFacebookInput(siteSettings.facebook || 'A.panzo comercial');
+    setAddressInput(siteSettings.address || 'Angola – Serviço com Qualidade e Confiança');
+    setHoursInput(siteSettings.workingHours || 'Segunda a Sábado: 08:00 - 18:00');
+  }, [siteSettings]);
+
   // Real-Time Messages State
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedConversation, setSelectedConversation] = useState<Conversation | null>(null);
@@ -205,26 +236,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Listen to conversations
   useEffect(() => {
     if (!isAdmin) return;
-    const unsub = dbService.subscribeConversations(
-      (convs) => setConversations(convs),
-      (err) => console.warn('Erro ao carregar conversas:', err)
-    );
+    const unsub = dbService.subscribeConversations((convs) => setConversations(convs));
     return () => unsub();
   }, [isAdmin]);
 
   // Listen to messages of selected conversation
+  const selectedConversationId = selectedConversation?.id;
   useEffect(() => {
-    if (!selectedConversation) return;
-    const unsub = dbService.subscribeMessages(
-      selectedConversation.id,
-      (msgs) => {
-        setConversationMessages(msgs);
-        dbService.markConversationRead(selectedConversation.id, true);
-      },
-      (err) => console.warn('Erro ao carregar mensagens:', err)
-    );
+    if (!selectedConversationId) return;
+    const unsub = dbService.subscribeMessages(selectedConversationId, (msgs) => {
+      setConversationMessages(msgs);
+      dbService.markConversationRead(selectedConversationId, 'admin');
+    });
     return () => unsub();
-  }, [selectedConversation]);
+  }, [selectedConversationId]);
 
   // Carregamento e Gestão de Parceiros B12 (Área de Administração)
   const loadPartnersList = async () => {
@@ -247,14 +272,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleUpdatePartnerStatus = async (id: string, newStatus: 'active' | 'pending' | 'suspended') => {
     try {
-      await dbService.updatePartnerStatus(id, newStatus);
+      const result = await dbService.updatePartnerStatus(id, newStatus);
       setPartnersList((prev) =>
         prev.map((p) => (p.id === id ? { ...p, status: newStatus, updatedAt: new Date().toISOString() } : p))
       );
-      setPartnerActionNotice(`Estado atualizado para "${newStatus === 'active' ? 'Activo' : newStatus === 'pending' ? 'Pendente' : 'Suspenso'}".`);
+      const label = newStatus === 'active' ? 'Activo' : newStatus === 'pending' ? 'Pendente' : 'Suspenso';
+      setPartnerActionNotice(`Estado atualizado para "${label}".`);
+      if (result?.warning) {
+        showNotice('info', result.warning);
+      }
       setTimeout(() => setPartnerActionNotice(null), 3500);
     } catch (err: any) {
-      alert('Falha ao atualizar estado: ' + err.message);
+      showNotice('error', 'Falha ao atualizar estado: ' + (err?.message || 'erro desconhecido'));
     }
   };
 
@@ -315,7 +344,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleExportPartnersToCsv = () => {
     if (filteredSortedPartners.length === 0) {
-      alert('Não existem registos de parceiros para exportar com os filtros atuais.');
+      showNotice('info', 'Não existem registos de parceiros para exportar com os filtros atuais.');
       return;
     }
 
@@ -335,21 +364,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     ];
 
     const rows = filteredSortedPartners.map((p) => [
-      `"${(p.companyName || '').replace(/"/g, '""')}"`,
-      `"${(p.nif || '').replace(/"/g, '""')}"`,
-      `"${(p.technicalResponsible || '').replace(/"/g, '""')}"`,
-      `"${(p.email || '').replace(/"/g, '""')}"`,
-      `"${(p.phone || '').replace(/"/g, '""')}"`,
-      `"${(p.province || '').replace(/"/g, '""')}"`,
-      `"${(p.municipality || '').replace(/"/g, '""')}"`,
-      `"${(p.address || '').replace(/"/g, '""')}"`,
-      `"${(p.validationDocuments || '').replace(/"/g, '""')}"`,
-      `"${p.status === 'active' ? 'Activo' : p.status === 'pending' ? 'Pendente' : 'Suspenso'}"`,
-      `"${getPartnerPropertyCount(p)}"`,
-      `"${new Date(p.createdAt).toLocaleDateString('pt-AO')}"`,
+      escapeCsvCell(p.companyName || ''),
+      escapeCsvCell(p.nif || ''),
+      escapeCsvCell(p.technicalResponsible || ''),
+      escapeCsvCell(p.email || ''),
+      escapeCsvCell(p.phone || ''),
+      escapeCsvCell(p.province || ''),
+      escapeCsvCell(p.municipality || ''),
+      escapeCsvCell(p.address || ''),
+      escapeCsvCell(p.validationDocuments || ''),
+      escapeCsvCell(p.status === 'active' ? 'Activo' : p.status === 'pending' ? 'Pendente' : 'Suspenso'),
+      escapeCsvCell(getPartnerPropertyCount(p)),
+      escapeCsvCell(p.createdAt ? new Date(p.createdAt).toLocaleDateString('pt-AO') : ''),
     ]);
 
-    const csvContent = '\uFEFF' + [headers.join(';'), ...rows.map((r) => r.join(';'))].join('\r\n');
+    const csvContent = '\uFEFF' + [headers.map(escapeCsvCell).join(';'), ...rows.map((r) => r.join(';'))].join('\r\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -401,6 +430,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setPropStatus('disponivel');
     setPropIsFeatured(false);
     setPropImages([]);
+    setPropMedia([]);
     setPropVideoUrl('');
     setPropPartnerCompanyName('');
     setFormError(null);
@@ -435,6 +465,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setPropStatus(prop.status || 'disponivel');
     setPropIsFeatured(prop.isFeatured || false);
     setPropImages(prop.images || []);
+    setPropMedia(Array.isArray(prop.media) ? prop.media : []);
     setPropVideoUrl(prop.videoUrl || '');
     setPropPartnerCompanyName(prop.partnerCompanyName || '');
     setFormError(null);
@@ -442,29 +473,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setPropertyModalOpen(true);
   };
 
-  // Multiple Photo Upload from Device Gallery with Client Compression & Batching (15+ Photos)
+  // Multiple Photo Upload to Cloudflare R2 (WebP main + thumb, zero Base64 in Firestore)
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
+    const targetPropertyId = editingPropertyId || `draft-${Date.now()}`;
     setIsProcessingMedia(true);
     setMediaUploadProgress(`A preparar ${files.length} fotografia(s)...`);
     setMediaUploadPercent(0);
     setFormError(null);
 
     try {
-      const newUploadedImages = await dbService.uploadBatchPropertyImages(
+      const result = await dbService.uploadBatchPropertyImages(
         files,
+        targetPropertyId,
+        propImages.length,
         (progress) => {
-          setMediaUploadProgress(progress.message);
+          setMediaUploadProgress(`Imagem ${progress.index}/${progress.total}: ${progress.fileName}`);
           setMediaUploadPercent(progress.percent);
         }
       );
 
-      setPropImages((prev) => [...prev, ...newUploadedImages]);
+      if (result.uploaded.length > 0) {
+        setPropMedia((prev) => [...prev, ...result.uploaded]);
+        setPropImages((prev) => [...prev, ...result.uploaded.map((m) => m.url)]);
+      }
+      if (result.failed.length > 0) {
+        setFormError(
+          `Falha em ${result.failed.length} ficheiro(s): ${result.failed.map((f) => `${f.fileName} (${f.error})`).join(' | ')}`
+        );
+      }
     } catch (err: any) {
       console.error('Erro no upload de fotos:', err);
-      setFormError(err.message || 'Falha ao processar imagens da galeria.');
+      setFormError(err.message || 'Falha ao enviar imagens para o armazenamento R2.');
     } finally {
       setIsProcessingMedia(false);
       setMediaUploadProgress(null);
@@ -472,26 +514,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Video Upload from Device Gallery
+  // Video helper (Spark-safe: guides user to HTTPS YouTube/Vimeo/MP4 URL)
   const handleVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
     const file = files[0];
-    if (file.size > 25 * 1024 * 1024) {
-      alert('Aviso: Para melhor desempenho, utilize vídeos de até 25MB.');
-    }
-
     setIsProcessingMedia(true);
-    setMediaUploadProgress('A carregar vídeo da galeria...');
+    setMediaUploadProgress('A analisar vídeo...');
 
     try {
-      const videoResult = await processVideoFile(file);
-      setPropVideoUrl(videoResult.objectUrl);
-      setMediaUploadProgress(null);
+      const videoResult = await processVideoFile(file, (info) => {
+        setMediaUploadProgress(info.message);
+        setMediaUploadPercent(info.percent);
+      });
+      setFormError(videoResult.recommendation);
     } catch (err: any) {
       console.error('Erro no vídeo:', err);
-      setFormError(err.message || 'Falha ao processar o vídeo.');
+      setFormError(err.message || 'Falha ao analisar o vídeo.');
     } finally {
       setIsProcessingMedia(false);
       setMediaUploadProgress(null);
@@ -501,7 +541,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // Remove photo from listing
   const handleRemovePhoto = (index: number) => {
+    const removedUrl = propImages[index];
     setPropImages((prev) => prev.filter((_, idx) => idx !== index));
+    setPropMedia((prev) => prev.filter((item) => item.url !== removedUrl));
   };
 
   // Toggle Features
@@ -537,18 +579,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
+    const rawVideo = propVideoUrl.trim();
+    if (rawVideo && parseVideoSource(rawVideo).type === 'none') {
+      setFormError('URL de vídeo inválido. Use um link HTTPS do YouTube, Vimeo ou ficheiro .mp4/.webm/.mov.');
+      return;
+    }
+
     setIsSavingProperty(true);
 
     try {
       const selectedCatObj = categories.find((c) => c.slug === propCategory);
       const catName = selectedCatObj ? selectedCatObj.name : propCategory;
+      const existingProp = editingPropertyId ? properties.find((p) => p.id === editingPropertyId) : undefined;
+      const fallbackSuffix = Math.random().toString(36).slice(2, 6).toUpperCase();
 
-      const propId = editingPropertyId || `prop-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
-
-      const propertyToSave: Property = {
-        id: propId,
+      const propertyData: Partial<Property> = {
         title: propTitle.trim(),
-        code: propCode.trim() || `ALI-${propId.slice(-4).toUpperCase()}`,
+        code: propCode.trim() || existingProp?.code || `APZ-${fallbackSuffix}`,
         dealType: propDealType,
         category: propCategory,
         categoryName: catName || '',
@@ -568,27 +615,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         condition: propCondition || 'usado',
         status: propStatus || 'disponivel',
         isFeatured: Boolean(propIsFeatured),
+        featured: Boolean(propIsFeatured),
         images: Array.isArray(propImages) ? propImages : [],
-        videoUrl: propVideoUrl.trim() || null,
-        hasVideo: Boolean(propVideoUrl.trim()),
-        partnerCompanyName: propPartnerCompanyName.trim() || undefined,
-        viewsCount: editingPropertyId
-          ? properties.find((p) => p.id === editingPropertyId)?.viewsCount || 0
-          : 0,
-        createdAt: editingPropertyId
-          ? properties.find((p) => p.id === editingPropertyId)?.createdAt || new Date().toISOString()
-          : new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        publishedBy: currentUser?.email || 'admin',
+        media: Array.isArray(propMedia) ? propMedia : existingProp?.media || [],
+        videoUrl: rawVideo || null,
+        hasVideo: Boolean(rawVideo),
+        partnerId: existingProp?.partnerId,
+        partnerCompanyName: propPartnerCompanyName.trim() || existingProp?.partnerCompanyName || undefined,
+        ownerUid: existingProp?.ownerUid,
+        publishedBy: existingProp?.publishedBy || currentUser?.uid || 'admin',
+        viewsCount: existingProp?.viewsCount || 0,
       };
 
-      await dbService.saveProperty(propertyToSave);
+      const savedId = await dbService.saveProperty(propertyData, editingPropertyId || undefined);
+      if (!editingPropertyId && savedId) {
+        dbService.triggerAlertNotifications(savedId).catch(() => {});
+      }
       setFormSuccess('Imóvel gravado e publicado com sucesso!');
 
       setTimeout(() => {
         setPropertyModalOpen(false);
         if (onRefreshData) onRefreshData();
-      }, 1000);
+      }, 900);
     } catch (err: any) {
       console.error('Falha ao gravar imóvel:', err);
       let message = 'Erro ao publicar o anúncio no Firestore.';
@@ -605,25 +653,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   // Delete Property Handler
-  const handleDeleteProperty = async (propertyId: string) => {
-    if (!window.confirm('Tem a certeza que deseja eliminar este anúncio permanentemente?')) return;
-    try {
-      await dbService.deleteProperty(propertyId);
-    } catch (err) {
-      alert('Erro ao eliminar o imóvel.');
-    }
+  const handleDeleteProperty = (propertyId: string) => {
+    setPendingConfirm({
+      message: 'Tem a certeza que deseja eliminar este anúncio permanentemente?',
+      onConfirm: async () => {
+        try {
+          await dbService.deleteProperty(propertyId);
+          showNotice('success', 'Imóvel eliminado com sucesso.');
+        } catch {
+          showNotice('error', 'Erro ao eliminar o imóvel.');
+        }
+      },
+    });
   };
 
   // Fast Status Toggle (Disponível <-> Reservado <-> Vendido)
   const handleQuickStatusChange = async (property: Property, newStatus: PropertyStatus) => {
     try {
-      await dbService.saveProperty({
-        ...property,
-        status: newStatus,
-        updatedAt: new Date().toISOString(),
-      });
-    } catch (err) {
-      alert('Erro ao atualizar status.');
+      await dbService.saveProperty({ ...property, status: newStatus }, property.id);
+      showNotice('success', 'Estado do imóvel atualizado.');
+    } catch {
+      showNotice('error', 'Erro ao atualizar estado do imóvel.');
     }
   };
 
@@ -641,47 +691,74 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         logoUrl: customLogoInput.trim(),
         profilePhotoUrl: profilePhotoInput.trim(),
       });
-      alert('Elementos visuais e letreiro da página inicial atualizados com sucesso!');
-    } catch (err) {
-      alert('Erro ao atualizar elementos visuais.');
+      showNotice('success', 'Elementos visuais e letreiro da página inicial atualizados com sucesso!');
+    } catch {
+      showNotice('error', 'Erro ao atualizar elementos visuais.');
     } finally {
       setIsSavingVisuals(false);
     }
   };
 
-  // Direct Banner Upload from Device Gallery
+  // Direct Banner Upload to R2
   const handleBannerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 1920, 1080, 0.8);
-      setHeroBannerImageInput(compressed);
+      const uploaded = await uploadSingleImageToR2({
+        file,
+        folder: 'settings',
+        entityId: 'hero-banner',
+        order: 1,
+        total: 1,
+      });
+      setHeroBannerImageInput(uploaded.url);
+      showNotice('success', 'Banner enviado para R2. Clique em Guardar para publicar.');
     } catch (err: any) {
-      alert(err.message || 'Erro ao processar imagem de banner.');
+      showNotice('error', err.message || 'Erro ao enviar imagem de banner.');
+    } finally {
+      e.target.value = '';
     }
   };
 
-  // Direct Logo Upload from Device Gallery
+  // Direct Logo Upload to R2
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 500, 500, 0.85);
-      setCustomLogoInput(compressed);
+      const uploaded = await uploadSingleImageToR2({
+        file,
+        folder: 'settings',
+        entityId: 'brand-logo',
+        order: 1,
+        total: 1,
+      });
+      setCustomLogoInput(uploaded.url);
+      showNotice('success', 'Logótipo enviado para R2. Clique em Guardar para publicar.');
     } catch (err: any) {
-      alert(err.message || 'Erro ao processar imagem de logótipo.');
+      showNotice('error', err.message || 'Erro ao enviar imagem de logótipo.');
+    } finally {
+      e.target.value = '';
     }
   };
 
-  // Direct Profile Photo Upload from Device Gallery
+  // Direct Profile Photo Upload to R2
   const handleProfilePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 600, 600, 0.8);
-      setProfilePhotoInput(compressed);
+      const uploaded = await uploadSingleImageToR2({
+        file,
+        folder: 'settings',
+        entityId: 'profile-photo',
+        order: 1,
+        total: 1,
+      });
+      setProfilePhotoInput(uploaded.url);
+      showNotice('success', 'Foto de perfil enviada para R2. Clique em Guardar para publicar.');
     } catch (err: any) {
-      alert(err.message || 'Erro ao processar foto de perfil.');
+      showNotice('error', err.message || 'Erro ao enviar foto de perfil.');
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -706,9 +783,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         address: addressInput.trim(),
         workingHours: hoursInput.trim(),
       });
-      alert('Informações institucionais e contactos da A.PANZO atualizados com sucesso!');
-    } catch (err) {
-      alert('Erro ao atualizar informações.');
+      showNotice('success', 'Informações institucionais e contactos da A.PANZO atualizados com sucesso!');
+    } catch {
+      showNotice('error', 'Erro ao atualizar informações.');
     } finally {
       setIsSavingInstitutional(false);
     }
@@ -731,8 +808,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       await dbService.saveCategory(newCat);
       setNewCatName('');
       setNewCatSlug('');
-    } catch (err) {
-      alert('Erro ao adicionar categoria.');
+      showNotice('success', 'Categoria adicionada com sucesso.');
+    } catch {
+      showNotice('error', 'Erro ao adicionar categoria.');
     }
   };
 
@@ -756,8 +834,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       await dbService.saveLocation(newLoc);
       setNewProvinceName('');
       setNewMunicipalityList('');
-    } catch (err) {
-      alert('Erro ao adicionar localização.');
+      showNotice('success', 'Localização adicionada com sucesso.');
+    } catch {
+      showNotice('error', 'Erro ao adicionar localização.');
+    }
+  };
+
+  const handleDeleteCategory = async (cat: Category) => {
+    try {
+      const inUse = await dbService.hasPropertyReferences({ categorySlug: cat.slug });
+      if (inUse) {
+        showNotice('error', `Não é possível eliminar "${cat.name}" porque existem imóveis associados.`);
+        return;
+      }
+      setPendingConfirm({
+        message: `Eliminar a categoria "${cat.name}"?`,
+        onConfirm: async () => {
+          await dbService.deleteCategory(cat.id);
+          showNotice('success', 'Categoria eliminada.');
+        },
+      });
+    } catch {
+      showNotice('error', 'Erro ao validar/eliminar categoria.');
+    }
+  };
+
+  const handleDeleteLocation = async (loc: LocationConfig) => {
+    try {
+      const inUse = await dbService.hasPropertyReferences({ province: loc.province });
+      if (inUse) {
+        showNotice('error', `Não é possível eliminar "${loc.province}" porque existem imóveis associados.`);
+        return;
+      }
+      setPendingConfirm({
+        message: `Eliminar a província "${loc.province}"?`,
+        onConfirm: async () => {
+          await dbService.deleteLocation(loc.id);
+          showNotice('success', 'Província eliminada.');
+        },
+      });
+    } catch {
+      showNotice('error', 'Erro ao validar/eliminar província.');
     }
   };
 
@@ -770,18 +887,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       await dbService.sendAdminReply(
         selectedConversation.id,
-        'Consultor A.PANZO Imobiliária',
-        adminReplyText.trim()
+        adminReplyText.trim(),
+        currentUser?.displayName || 'Consultor A.PANZO Imobiliária'
       );
       setAdminReplyText('');
-    } catch (err) {
-      alert('Falha ao enviar resposta.');
+    } catch {
+      showNotice('error', 'Falha ao enviar resposta.');
     } finally {
       setIsSendingReply(false);
     }
   };
 
-  // If Not Authenticated as Admin, Display Secure Access Gate
+  // If Not Authenticated as Admin, Display Firebase RBAC Access Gate
   if (!isAdmin) {
     return (
       <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4">
@@ -797,7 +914,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             Portal Administrativo
           </h3>
           <p className="text-xs text-slate-500 mt-2 mb-5 leading-relaxed">
-            Aceda diretamente com a <strong>Chave / Senha Mestre</strong> ou autentique-se com a sua conta Google administrativa.
+            O acesso ao painel exige autenticação Firebase com permissões de administrador atribuídas no servidor.
           </p>
 
           {authError && (
@@ -807,81 +924,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           )}
 
-          {/* Opção 1: Entrada Direta por Chave / Senha Mestre */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              loginWithMasterKey(masterKeyInput);
-            }}
-            className="text-left mb-4 p-4 rounded-2xl bg-slate-50 border border-slate-200"
-          >
-            <label
-              htmlFor="admin-master-key-input"
-              className="block text-xs font-bold text-slate-800 uppercase mb-2 flex items-center gap-1.5"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-amber-600" />
-              <span>Chave de Acesso (Senha Mestre)</span>
-            </label>
-
-            <div className="relative mb-3">
-              <input
-                id="admin-master-key-input"
-                type={showMasterKey ? 'text' : 'password'}
-                value={masterKeyInput}
-                onChange={(e) => setMasterKeyInput(e.target.value)}
-                placeholder="Digite a senha mestre..."
-                className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-amber-500 pr-10 font-mono"
-              />
-              <button
-                type="button"
-                onClick={() => setShowMasterKey(!showMasterKey)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
-                title={showMasterKey ? 'Ocultar senha' : 'Ver senha'}
-              >
-                {showMasterKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-
-            <button
-              id="admin-master-key-submit"
-              type="submit"
-              className="w-full py-3 px-4 bg-amber-500 hover:bg-amber-400 active:scale-98 text-slate-950 text-xs font-extrabold uppercase tracking-wider rounded-xl transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <KeyRound className="w-4 h-4" />
-              <span>Entrar com Senha Mestre</span>
-            </button>
-          </form>
-
-          {/* Divisor */}
-          <div className="relative my-3">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-slate-200"></div>
-            </div>
-            <div className="relative flex justify-center text-[10px] uppercase tracking-wider">
-              <span className="bg-white px-2.5 text-slate-400 font-bold">Ou autenticação Google</span>
-            </div>
-          </div>
-
-          {currentUser ? (
+          {currentUser && !currentUser.isAnonymous ? (
             <div className="space-y-3">
-              <div className="p-3 bg-amber-50 rounded-xl text-xs text-amber-900 text-left">
-                Conta Google atual: <strong>{currentUser.email}</strong>
-                <p className="mt-0.5 text-[11px] text-amber-700">
-                  (Se este e-mail não tiver perfil registrado, aceda com a Senha Mestre acima).
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 text-left">
+                Conta atual: <strong>{currentUser.email || currentUser.uid}</strong>
+                <p className="mt-1 text-[11px] text-amber-800">
+                  Esta conta não possui privilégios de administrador no Firebase. Peça ao Super Administrador para conceder acesso via script/API segura.
                 </p>
               </div>
 
               <button
                 onClick={signOut}
-                className="w-full py-2.5 px-4 bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold rounded-xl transition-all"
+                className="w-full py-2.5 px-4 bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold rounded-xl transition-all cursor-pointer"
               >
-                Desconectar Google
+                Terminar Sessão
               </button>
             </div>
           ) : (
             <button
               onClick={signInWithGoogle}
-              className="w-full py-2.5 px-4 bg-slate-950 hover:bg-slate-900 text-white text-xs font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-2"
+              className="w-full py-3 px-4 bg-slate-950 hover:bg-slate-900 text-white text-xs font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-2 cursor-pointer"
             >
               <Shield className="w-4 h-4 text-amber-400" />
               <span>Entrar com Google ADM</span>
@@ -914,7 +976,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <p className="text-[10px] text-amber-400/90 font-mono mt-0.5 flex items-center gap-1.5">
               <span>Acesso:</span>
               <span className="font-bold text-white bg-slate-800 px-1.5 py-0.5 rounded">
-                {currentUser?.email ? currentUser.email : isMasterAdmin ? 'Chave Mestre (Directo)' : 'Administrador'}
+                {currentUser?.email ? currentUser.email : adminLevel === 'super' ? 'Super Administrador' : 'Editor'}
               </span>
             </p>
           </div>
@@ -927,14 +989,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'messages'
                 ? 'bg-amber-400 text-slate-950 ring-2 ring-amber-300'
-                : 'bg-slate-850 hover:bg-slate-800 text-white border border-slate-700'
+                : 'bg-slate-800 hover:bg-slate-700 text-white border border-slate-700'
             }`}
             title="Abrir Chat Online dos Clientes"
           >
             <MessageSquare className="w-3.5 h-3.5 text-amber-400" />
             <span className="hidden sm:inline">Chat Online</span>
             {unreadConvsCount > 0 ? (
-              <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-black animate-pulse">
+              <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black animate-pulse">
                 {unreadConvsCount}
               </span>
             ) : (
@@ -959,6 +1021,68 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </button>
         </div>
       </header>
+
+      {/* Inline Notice Banner */}
+      {panelNotice && (
+        <div
+          className={`px-4 sm:px-8 py-2.5 text-xs font-semibold flex items-center justify-between gap-3 border-b ${
+            panelNotice.type === 'success'
+              ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+              : panelNotice.type === 'error'
+              ? 'bg-rose-50 text-rose-900 border-rose-200'
+              : 'bg-blue-50 text-blue-900 border-blue-200'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {panelNotice.type === 'success' ? (
+              <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{panelNotice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPanelNotice(null)}
+            className="text-current opacity-70 hover:opacity-100 p-0.5 cursor-pointer"
+            aria-label="Fechar aviso"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Inline Confirmation Modal */}
+      {pendingConfirm && (
+        <div className="fixed inset-0 z-[70] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <p className="text-sm font-semibold text-slate-800">{pendingConfirm.message}</p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const action = pendingConfirm.onConfirm;
+                  setPendingConfirm(null);
+                  await action();
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+              >
+                Confirmar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Admin Navigation Tabs */}
       <nav className="bg-white border-b border-slate-200 px-4 sm:px-8 overflow-x-auto">
@@ -1087,9 +1211,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      if (window.confirm('Tem a certeza que deseja limpar/resetar todos os imóveis do catálogo?')) {
-                        dbService.resetAllProperties();
-                      }
+                      setPendingConfirm({
+                        message: 'Tem a certeza que deseja limpar/resetar todos os imóveis do catálogo?',
+                        onConfirm: async () => {
+                          try {
+                            await dbService.resetAllProperties();
+                            showNotice('success', 'Catálogo resetado.');
+                          } catch (err: any) {
+                            showNotice('error', err?.message || 'Erro ao resetar catálogo.');
+                          }
+                        },
+                      });
                     }}
                     className="inline-flex items-center justify-center gap-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs py-2.5 px-3.5 rounded-xl transition-all border border-rose-200 cursor-pointer"
                     title="Resetar catálogo de imóveis"
@@ -1133,9 +1265,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      if (window.confirm('Deseja carregar 2 imóveis de demonstração para testar o catálogo?')) {
-                        dbService.loadDemoProperties();
-                      }
+                      setPendingConfirm({
+                        message: 'Deseja carregar 2 imóveis de demonstração para testar o catálogo?',
+                        onConfirm: async () => {
+                          try {
+                            await dbService.loadDemoProperties();
+                            showNotice('success', 'Exemplos carregados.');
+                          } catch (err: any) {
+                            showNotice('error', err?.message || 'Erro ao carregar exemplos.');
+                          }
+                        },
+                      });
                     }}
                     className="inline-flex items-center gap-2 bg-slate-100 text-slate-700 hover:bg-slate-200 text-xs font-bold py-2.5 px-4 rounded-xl transition-all border border-slate-200 cursor-pointer"
                   >
@@ -1319,8 +1459,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </td>
                       <td className="p-3.5 text-right">
                         <button
-                          onClick={() => dbService.deleteCategory(cat.id)}
-                          className="text-slate-400 hover:text-rose-600 p-1"
+                          onClick={() => handleDeleteCategory(cat)}
+                          className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
                           title="Eliminar"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1380,8 +1520,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       {loc.province}
                     </span>
                     <button
-                      onClick={() => dbService.deleteLocation(loc.id)}
-                      className="text-slate-400 hover:text-rose-600 p-1"
+                      onClick={() => handleDeleteLocation(loc)}
+                      className="text-slate-400 hover:text-rose-600 p-1 cursor-pointer"
                       title="Eliminar província"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1436,7 +1576,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   type="text"
                   value={marqueeInput}
                   onChange={(e) => setMarqueeInput(e.target.value)}
-                  placeholder="Ex: Novas oportunidades em Luanda e Malanje • Contacte WhatsApp: +244 924 875 869"
+                  placeholder="Ex: Novas oportunidades em Luanda e Malanje • Contacte WhatsApp: +244 925 883 080"
                   className="w-full px-3.5 py-2.5 bg-white border border-amber-300 rounded-xl text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-amber-500"
                 />
               </div>
@@ -1554,7 +1694,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
                     <span>Chat Online com Clientes</span>
                     {unreadConvsCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-bold">
+                      <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold">
                         {unreadConvsCount}
                       </span>
                     )}
@@ -1562,15 +1702,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <p className="text-[11px] text-slate-500">Respostas directas em tempo real via Firestore</p>
                 </div>
                 <button
-                  onClick={() => {
-                    const unsub = dbService.subscribeConversations(
-                      (convs) => setConversations(convs),
-                      (err) => console.warn(err)
-                    );
-                    setTimeout(unsub, 1000);
-                  }}
+                  onClick={() => showNotice('info', 'Sincronização em tempo real ativa.')}
                   className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-                  title="Atualizar lista"
+                  title="Estado da sincronização"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </button>
@@ -1979,118 +2113,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <span>Guardar Informações</span>
               </button>
             </form>
-
-            {/* Gestão da Chave Mestre de Segurança */}
-            <div className="mt-8 pt-6 border-t border-slate-200">
-              <div className="flex items-center gap-2.5 mb-3">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 flex items-center justify-center">
-                  <KeyRound className="w-5 h-5" />
-                </div>
-                <div>
-                  <h4 className="font-brand-display text-sm font-bold text-slate-900">
-                    Chave / Senha Mestre de Acesso
-                  </h4>
-                  <p className="text-xs text-slate-500">
-                    Configure a senha directa utilizada para entrar no painel administrativo sem requerer conta Google.
-                  </p>
-                </div>
-              </div>
-
-              {masterKeyUpdateMsg && (
-                <div
-                  className={`p-3 rounded-xl text-xs mb-3 flex items-center gap-2 ${
-                    masterKeyUpdateMsg.type === 'success'
-                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                      : 'bg-rose-50 text-rose-800 border border-rose-200'
-                  }`}
-                >
-                  {masterKeyUpdateMsg.type === 'success' ? (
-                    <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
-                  ) : (
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                  )}
-                  <span>{masterKeyUpdateMsg.text}</span>
-                </div>
-              )}
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!newMasterKeyInput.trim()) {
-                    setMasterKeyUpdateMsg({
-                      type: 'error',
-                      text: 'Por favor digite a nova senha mestre.',
-                    });
-                    return;
-                  }
-                  if (newMasterKeyInput.length < 6) {
-                    setMasterKeyUpdateMsg({
-                      type: 'error',
-                      text: 'A nova senha deve ter no mínimo 6 caracteres.',
-                    });
-                    return;
-                  }
-                  if (newMasterKeyInput !== newMasterKeyConfirm) {
-                    setMasterKeyUpdateMsg({
-                      type: 'error',
-                      text: 'As senhas digitadas não coincidem.',
-                    });
-                    return;
-                  }
-                  const success = updateMasterKey(newMasterKeyInput);
-                  if (success) {
-                    setMasterKeyUpdateMsg({
-                      type: 'success',
-                      text: 'Nova senha mestre guardada com sucesso!',
-                    });
-                    setNewMasterKeyInput('');
-                    setNewMasterKeyConfirm('');
-                  } else {
-                    setMasterKeyUpdateMsg({
-                      type: 'error',
-                      text: 'Falha ao guardar nova senha.',
-                    });
-                  }
-                }}
-                className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end bg-slate-50 p-4 rounded-2xl border border-slate-200"
-              >
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
-                    Nova Senha Mestre
-                  </label>
-                  <input
-                    type="password"
-                    value={newMasterKeyInput}
-                    onChange={(e) => setNewMasterKeyInput(e.target.value)}
-                    placeholder="Mínimo 6 caracteres"
-                    className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
-                    Confirmar Nova Senha
-                  </label>
-                  <input
-                    type="password"
-                    value={newMasterKeyConfirm}
-                    onChange={(e) => setNewMasterKeyConfirm(e.target.value)}
-                    placeholder="Repita a nova senha"
-                    className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 font-mono"
-                  />
-                </div>
-
-                <div>
-                  <button
-                    type="submit"
-                    className="w-full py-2.5 px-4 bg-slate-950 hover:bg-slate-900 text-white font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-2 shadow-xs cursor-pointer"
-                  >
-                    <KeyRound className="w-4 h-4 text-amber-400" />
-                    <span>Actualizar Senha</span>
-                  </button>
-                </div>
-              </form>
-            </div>
           </div>
         )}
 
@@ -2607,6 +2629,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     >
                       <option value="AOA">AOA (Kz)</option>
                       <option value="USD">USD ($)</option>
+                      <option value="EUR">EUR (€)</option>
                     </select>
                   </div>
                 </div>

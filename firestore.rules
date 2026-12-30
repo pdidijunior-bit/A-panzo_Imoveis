@@ -1,0 +1,352 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================
+    // AUTH & RBAC HELPERS (Zero hardcoded emails, UIDs or keys)
+    // =========================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isNonAnonymous() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true
+        || (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
+        )
+      );
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        request.auth.token.adminRole == 'super'
+        || (
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
+          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.level == 'super'
+        )
+      );
+    }
+
+    function isActivePartner() {
+      return isNonAnonymous() && (
+        request.auth.token.partnerStatus == 'active'
+        || (
+          exists(/databases/$(database)/documents/partners/$(request.auth.uid))
+          && get(/databases/$(database)/documents/partners/$(request.auth.uid)).data.status == 'active'
+        )
+      );
+    }
+
+    // =========================================================
+    // MEDIA & FIELD VALIDATION HELPERS (Reject Base64 in Firestore)
+    // =========================================================
+    function isSafeHttpsUrl(url) {
+      return url is string
+        && url.size() <= 1024
+        && url.matches('^https://.+')
+        && !url.matches('^data:.*')
+        && !url.matches('^blob:.*')
+        && !url.matches('^javascript:.*');
+    }
+
+    function isSafeImageSlot(images, idx) {
+      return images.size() <= idx || isSafeHttpsUrl(images[idx]);
+    }
+
+    function hasValidImages(data) {
+      return !('images' in data) || (
+        data.images is list
+        && data.images.size() <= 20
+        && isSafeImageSlot(data.images, 0)
+        && isSafeImageSlot(data.images, 1)
+        && isSafeImageSlot(data.images, 2)
+        && isSafeImageSlot(data.images, 3)
+        && isSafeImageSlot(data.images, 4)
+        && isSafeImageSlot(data.images, 5)
+      );
+    }
+
+    function hasValidVideoUrl(data) {
+      return !('videoUrl' in data)
+        || data.videoUrl == null
+        || data.videoUrl == ''
+        || isSafeHttpsUrl(data.videoUrl);
+    }
+
+    function hasValidThumbnail(data) {
+      return !('thumbnailUrl' in data)
+        || data.thumbnailUrl == null
+        || data.thumbnailUrl == ''
+        || isSafeHttpsUrl(data.thumbnailUrl);
+    }
+
+    function isValidPropertyPayload(data) {
+      return data.title is string
+        && data.title.size() >= 3
+        && data.title.size() <= 180
+        && data.price is number
+        && data.price >= 0
+        && data.price <= 1000000000000
+        && (!('currency' in data) || data.currency in ['AOA', 'USD', 'EUR'])
+        && (!('dealType' in data) || data.dealType in ['venda', 'arrendamento', 'trespasse'])
+        && (!('status' in data) || data.status in ['disponivel', 'reservado', 'vendido', 'arrendado', 'inativo'])
+        && hasValidImages(data)
+        && hasValidVideoUrl(data)
+        && hasValidThumbnail(data);
+    }
+
+    function isValidViewsIncrement() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewsCount'])
+        && request.resource.data.viewsCount is int
+        && request.resource.data.viewsCount == resource.data.get('viewsCount', 0) + 1;
+    }
+
+    // =========================================================
+    // USERS & PRIVATE SUBCOLLECTIONS
+    // =========================================================
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid)
+        && isNonAnonymous()
+        && (!('role' in request.resource.data) || request.resource.data.role == 'client');
+      allow update: if isSuperAdmin()
+        || (
+          isOwner(uid)
+          && isNonAnonymous()
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role'])
+        );
+      allow delete: if isSuperAdmin();
+
+      match /favorites/{propertyId} {
+        allow read, write: if isOwner(uid) && isNonAnonymous();
+      }
+
+      match /alerts/{alertId} {
+        allow read, delete: if isOwner(uid) || isAdmin();
+        allow create, update: if isOwner(uid)
+          && isNonAnonymous()
+          && request.resource.data.userId == uid
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 140;
+      }
+
+      match /notifications/{notificationId} {
+        allow read, delete: if isOwner(uid) || isAdmin();
+        allow update: if isOwner(uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+          && request.resource.data.read is bool;
+        allow create: if isAdmin();
+      }
+    }
+
+    // =========================================================
+    // ADMINS REGISTRY (Managed via Super Admin or CLI bootstrap)
+    // =========================================================
+    match /admins/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    // =========================================================
+    // PARTNERS (Public summary + Private sensitive info subdoc)
+    // =========================================================
+    match /partners/{partnerId} {
+      allow read: if isOwner(partnerId)
+        || isAdmin()
+        || resource.data.status == 'active';
+
+      allow create: if isOwner(partnerId)
+        && isNonAnonymous()
+        && request.resource.data.status == 'pending'
+        && request.resource.data.verified == false
+        && request.resource.data.companyName is string
+        && request.resource.data.companyName.size() >= 2
+        && request.resource.data.companyName.size() <= 160;
+
+      allow update: if isAdmin()
+        || (
+          isOwner(partnerId)
+          && isNonAnonymous()
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'status',
+            'verified',
+            'rejectionReason'
+          ])
+        );
+
+      allow delete: if isSuperAdmin();
+
+      match /private/{docId} {
+        allow read, write: if isOwner(partnerId) || isAdmin();
+      }
+    }
+
+    // =========================================================
+    // PROPERTIES CATALOG
+    // =========================================================
+    match /properties/{propertyId} {
+      allow read: if true;
+
+      allow create: if (isAdmin() || isActivePartner())
+        && isValidPropertyPayload(request.resource.data)
+        && (
+          isAdmin()
+          || (
+            request.resource.data.ownerUid == request.auth.uid
+            && request.resource.data.get('featured', false) == false
+            && request.resource.data.get('isFeatured', false) == false
+          )
+        );
+
+      allow update: if isValidViewsIncrement()
+        || (
+          isAdmin()
+          && isValidPropertyPayload(request.resource.data)
+        )
+        || (
+          isActivePartner()
+          && resource.data.ownerUid == request.auth.uid
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'featured',
+            'isFeatured',
+            'viewsCount'
+          ])
+          && isValidPropertyPayload(request.resource.data)
+        );
+
+      allow delete: if isAdmin()
+        || (isActivePartner() && resource.data.ownerUid == request.auth.uid);
+    }
+
+    // =========================================================
+    // PUBLIC CONFIGURATION & TAXONOMIES
+    // =========================================================
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /locations/{locationId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // =========================================================
+    // REAL-TIME CHAT (Conversations + Messages)
+    // =========================================================
+    match /conversations/{conversationId} {
+      allow read: if isAdmin()
+        || (isSignedIn() && resource.data.visitorId == request.auth.uid);
+
+      allow create: if isSignedIn()
+        && request.resource.data.visitorId == request.auth.uid
+        && request.resource.data.status == 'open';
+
+      allow update: if isAdmin()
+        || (
+          isSignedIn()
+          && resource.data.visitorId == request.auth.uid
+          && request.resource.data.visitorId == resource.data.visitorId
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'assignedAdminUid'
+          ])
+        );
+
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow read: if isAdmin()
+          || (
+            isSignedIn()
+            && get(/databases/$(database)/documents/conversations/$(conversationId)).data.visitorId == request.auth.uid
+          );
+
+        allow create: if isAdmin()
+          || (
+            isSignedIn()
+            && get(/databases/$(database)/documents/conversations/$(conversationId)).data.visitorId == request.auth.uid
+            && request.resource.data.text is string
+            && request.resource.data.text.size() > 0
+            && request.resource.data.text.size() <= 4000
+            && (
+              (
+                request.resource.data.senderRole == 'client'
+                && request.resource.data.senderUid == request.auth.uid
+              )
+              || (
+                request.resource.data.senderRole == 'bot'
+                && request.resource.data.senderUid == 'assistant-v1'
+              )
+            )
+          );
+
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    // =========================================================
+    // LEADS / COMMERCIAL REQUESTS
+    // =========================================================
+    match /leads/{leadId} {
+      allow create: if isSignedIn()
+        && request.resource.data.status == 'new'
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 160
+        && request.resource.data.phone is string
+        && request.resource.data.phone.size() <= 40;
+
+      allow read: if isAdmin()
+        || (isActivePartner() && resource.data.ownerUid == request.auth.uid);
+
+      allow update: if isAdmin()
+        || (
+          isActivePartner()
+          && resource.data.ownerUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // =========================================================
+    // IMMUTABLE AUDIT LOGS (Append-only)
+    // =========================================================
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // =========================================================
+    // DEFAULT DENY ALL
+    // =========================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

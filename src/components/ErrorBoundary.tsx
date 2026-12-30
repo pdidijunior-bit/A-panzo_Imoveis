@@ -33,8 +33,7 @@ export class ErrorBoundary extends React.Component<Props, State> {
 
   private handleReset = () => {
     try {
-      localStorage.removeItem('alianca_alerts_v1');
-      localStorage.removeItem('alianca_notifications_v1');
+      localStorage.removeItem('apanzo_guest_favorites');
     } catch {
       // Ignore
     }

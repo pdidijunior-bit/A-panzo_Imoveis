@@ -1,949 +1,1411 @@
-/**
- * =========================================================================
- * A.PANZO IMOBILIÁRIA — SERVIÇO DE DADOS & ARMAZENAMENTO DESACOPLADO
- * =========================================================================
- *
- * Arquitetura de Alto Desempenho e Zero Dependências Externas:
- * - Operação instantânea no navegador via LocalStorage e Reatividade Event-Driven.
- * - Zero bloqueios, zero travamentos de rede, latência de 0ms.
- * - Pronto para ser editado no VS Code e rodar com `npm run dev`.
- * - Pronto para receber nova base de dados paga (Postgres, Supabase, etc.)
- *   através do schema `/database_schema.sql` e configuração em `dbConfig.ts`.
- */
-
 import {
-  Property,
-  Category,
-  LocationConfig,
-  SiteSettings,
-  Conversation,
-  Message,
-  Favorite,
-  PropertyAlert,
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  startAfter,
+  updateDoc,
+  where,
+  writeBatch,
+  type DocumentData,
+  type QueryConstraint,
+  type QueryDocumentSnapshot,
+} from 'firebase/firestore';
+import type {
+  AdminRecord,
   AlertNotification,
+  AuditLog,
+  Category,
+  Conversation,
+  ConversationStatus,
+  Favorite,
+  FilterState,
+  Lead,
+  LocationConfig,
+  MediaItem,
+  Message,
+  MessageSenderRole,
   PartnerProfile,
-  DealType,
-  PropertyCondition,
-  PropertyStatus,
+  PartnerStatus,
+  Property,
+  PropertyAlert,
+  SiteSettings,
+  UserProfile,
 } from '../types';
-import { DEFAULT_CATEGORIES, ANGOLA_LOCATIONS, DEFAULT_SITE_SETTINGS } from './defaultData';
-import { batchUploadPropertyPhotos, UploadProgressInfo } from './mediaUtils';
+import {
+  ANGOLA_LOCATIONS,
+  DEFAULT_CATEGORIES,
+  DEFAULT_SITE_SETTINGS,
+} from './defaultData';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import {
+  mapDocToAlert,
+  mapDocToCategory,
+  mapDocToConversation,
+  mapDocToLocation,
+  mapDocToMessage,
+  mapDocToNotification,
+  mapDocToPartner,
+  mapDocToProperty,
+  mapDocToSettings,
+  mapPropertyToFirestore,
+  normalizeCode,
+  timestampToIso,
+} from './firestoreMappers';
+import { sanitizeEmail, sanitizePhone, sanitizeText } from './sanitizer';
+import {
+  uploadPropertyImagesToR2,
+  type UploadItemProgress,
+} from './uploadClient';
+import { downloadLocalBackupJson } from './backupExport';
 
-// Chaves de armazenamento persistente no navegador
-const STORAGE_KEYS = {
-  PROPERTIES: 'apanzo_clean_properties_v1',
-  CATEGORIES: 'apanzo_clean_categories_v1',
-  LOCATIONS: 'apanzo_clean_locations_v1',
-  SETTINGS: 'apanzo_clean_settings_v1',
-  PARTNERS: 'apanzo_clean_partners_v1',
-  FAVORITES: 'apanzo_clean_favorites_v1',
-  ALERTS: 'apanzo_clean_alerts_v1',
-  NOTIFICATIONS: 'apanzo_clean_notifications_v1',
-  CONVERSATIONS: 'apanzo_clean_conversations_v1',
-  MESSAGES: 'apanzo_clean_messages_v1',
-  USERS: 'apanzo_clean_users_v1',
-};
+const CACHE_TTL_MS = 5 * 60 * 1000;
 
-// Limpeza de chaves legadas e antigas para garantir reset total dos imóveis
-(function cleanLegacyStorage() {
-  if (typeof window === 'undefined') return;
-  try {
-    const legacyKeys = [
-      'apanzo_cached_properties_v4',
-      'apanzo_cached_properties_v3',
-      'apanzo_cached_properties_v2',
-      'apanzo_cached_properties_v1',
-      'apanzo_properties_cache',
-      'apanzo_properties',
-    ];
-    legacyKeys.forEach((k) => localStorage.removeItem(k));
-  } catch {}
-})();
+let categoriesCache: { data: Category[]; expiresAt: number } | null = null;
+let locationsCache: { data: LocationConfig[]; expiresAt: number } | null = null;
+let settingsCache: { data: SiteSettings; expiresAt: number } | null = null;
 
-// Helpers seguros de LocalStorage
-function getStorageItem<T>(key: string, fallback: T): T {
-  if (typeof window === 'undefined') return fallback;
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
+function invalidateMetadataCache(scope?: 'categories' | 'locations' | 'settings'): void {
+  if (!scope || scope === 'categories') categoriesCache = null;
+  if (!scope || scope === 'locations') locationsCache = null;
+  if (!scope || scope === 'settings') settingsCache = null;
 }
 
-function setStorageItem<T>(key: string, data: T): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(key, JSON.stringify(data));
-  } catch (err) {
-    console.warn(`[Storage] Erro ao gravar chave ${key}:`, err);
-  }
-}
-
-// Reatividade em memória e Event Emitters para atualização em tempo real na UI
-type Listener<T> = (data: T) => void;
-const propertyListeners = new Set<Listener<Property[]>>();
-const conversationListeners = new Set<Listener<Conversation[]>>();
-const messageListeners = new Map<string, Set<Listener<Message[]>>>();
-const favoriteListeners = new Map<string, Set<Listener<{ id: string; propertyId: string }[]>>>();
-const alertListeners = new Map<string, Set<Listener<PropertyAlert[]>>>();
-const notificationListeners = new Map<string, Set<Listener<AlertNotification[]>>>();
-
-// Estado inicial: Catálogo de imóveis resetado (limpo, 0 imóveis) conforme solicitação do utilizador
-let memoryProperties: Property[] = getStorageItem<Property[]>(STORAGE_KEYS.PROPERTIES, []);
-
-function notifyProperties(props: Property[]) {
-  memoryProperties = props;
-  setStorageItem(STORAGE_KEYS.PROPERTIES, props);
-  propertyListeners.forEach((fn) => {
-    try {
-      fn(props);
-    } catch (e) {
-      console.warn('Erro em listener de imóveis:', e);
-    }
-  });
-}
-
-function notifyConversations(convs: Conversation[]) {
-  setStorageItem(STORAGE_KEYS.CONVERSATIONS, convs);
-  conversationListeners.forEach((fn) => {
-    try {
-      fn(convs);
-    } catch (e) {
-      console.warn('Erro em listener de conversas:', e);
-    }
-  });
-}
-
-function notifyMessages(conversationId: string, msgs: Message[]) {
-  const allMessages = getStorageItem<Record<string, Message[]>>(STORAGE_KEYS.MESSAGES, {});
-  allMessages[conversationId] = msgs;
-  setStorageItem(STORAGE_KEYS.MESSAGES, allMessages);
-
-  const listeners = messageListeners.get(conversationId);
-  if (listeners) {
-    listeners.forEach((fn) => {
-      try {
-        fn(msgs);
-      } catch (e) {
-        console.warn('Erro em listener de mensagens:', e);
-      }
-    });
-  }
+export interface PropertiesPageResult {
+  items: Property[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
 }
 
 export const dbService = {
-  /**
-   * Verifica se o usuário é administrador
-   * Admins reconhecidos: email mestre anoterlove132@gmail.com ou utilizador com role 'admin'
-   */
-  async checkIsAdmin(email: string, _userId?: string): Promise<boolean> {
-    if (!email) return false;
-    const cleanEmail = email.trim().toLowerCase();
-    if (cleanEmail === 'anoterlove132@gmail.com') return true;
-
-    const users = getStorageItem<any[]>(STORAGE_KEYS.USERS, []);
-    const found = users.find((u) => u.email && u.email.toLowerCase() === cleanEmail);
-    return Boolean(found && (found.role === 'admin' || found.isAdmin));
-  },
-
-  /**
-   * Categorias de Imóveis
-   */
-  async getCategories(): Promise<Category[]> {
-    const list = getStorageItem<Category[]>(STORAGE_KEYS.CATEGORIES, []);
-    if (!list || list.length === 0) {
-      setStorageItem(STORAGE_KEYS.CATEGORIES, DEFAULT_CATEGORIES);
-      return DEFAULT_CATEGORIES;
-    }
-    return list.filter((c) => c.isActive !== false).sort((a, b) => (a.order || 0) - (b.order || 0));
-  },
-
-  async saveCategory(category: Category): Promise<void> {
-    const list = getStorageItem<Category[]>(STORAGE_KEYS.CATEGORIES, DEFAULT_CATEGORIES);
-    const index = list.findIndex((c) => c.id === category.id);
-    if (index >= 0) {
-      list[index] = { ...list[index], ...category };
-    } else {
-      list.push(category);
-    }
-    setStorageItem(STORAGE_KEYS.CATEGORIES, list);
-  },
-
-  async deleteCategory(id: string): Promise<void> {
-    const list = getStorageItem<Category[]>(STORAGE_KEYS.CATEGORIES, DEFAULT_CATEGORIES);
-    const filtered = list.filter((c) => c.id !== id);
-    setStorageItem(STORAGE_KEYS.CATEGORIES, filtered);
-  },
-
-  /**
-   * Localizações (Províncias e Municípios de Angola)
-   */
-  async getLocations(): Promise<LocationConfig[]> {
-    const list = getStorageItem<LocationConfig[]>(STORAGE_KEYS.LOCATIONS, []);
-    if (!list || list.length === 0) {
-      setStorageItem(STORAGE_KEYS.LOCATIONS, ANGOLA_LOCATIONS);
-      return ANGOLA_LOCATIONS;
-    }
-    return list.sort((a, b) => (a.order || 0) - (b.order || 0));
-  },
-
-  async saveLocation(location: LocationConfig): Promise<void> {
-    const list = getStorageItem<LocationConfig[]>(STORAGE_KEYS.LOCATIONS, ANGOLA_LOCATIONS);
-    const index = list.findIndex((l) => l.id === location.id);
-    if (index >= 0) {
-      list[index] = { ...list[index], ...location };
-    } else {
-      list.push(location);
-    }
-    setStorageItem(STORAGE_KEYS.LOCATIONS, list);
-  },
-
-  async deleteLocation(id: string): Promise<void> {
-    const list = getStorageItem<LocationConfig[]>(STORAGE_KEYS.LOCATIONS, ANGOLA_LOCATIONS);
-    const filtered = list.filter((l) => l.id !== id);
-    setStorageItem(STORAGE_KEYS.LOCATIONS, filtered);
-  },
-
-  /**
-   * Configurações Gerais do Site (Letreiros, Contactos, Missão/Visão)
-   */
-  async getSiteSettings(): Promise<SiteSettings> {
-    const settings = getStorageItem<SiteSettings | null>(STORAGE_KEYS.SETTINGS, null);
-    if (!settings) {
-      setStorageItem(STORAGE_KEYS.SETTINGS, DEFAULT_SITE_SETTINGS);
-      return DEFAULT_SITE_SETTINGS;
-    }
-    return { ...DEFAULT_SITE_SETTINGS, ...settings };
-  },
-
-  async updateSiteSettings(partial: Partial<SiteSettings>): Promise<void> {
-    const current = await this.getSiteSettings();
-    const merged: SiteSettings = {
-      ...current,
-      ...partial,
-      updatedAt: new Date().toISOString(),
-    };
-    setStorageItem(STORAGE_KEYS.SETTINGS, merged);
-  },
-
-  /**
-   * Catálogo de Imóveis (Operação Instantânea, 0ms de Latência)
-   */
-  async getProperties(): Promise<Property[]> {
-    return memoryProperties;
-  },
-
-  /**
-   * Subscrição Reativa em Tempo Real para Catálogo de Imóveis
-   */
+  // ==========================================
+  // 1. PROPERTIES (Firestore + Pagination)
+  // ==========================================
   subscribeProperties(
-    onUpdate: (properties: Property[]) => void,
-    _onError?: (error: Error) => void
+    callback: (properties: Property[]) => void,
+    onError?: (err: Error) => void,
+    maxItems = 60
   ): () => void {
-    propertyListeners.add(onUpdate);
-    // Notifica imediatamente com os dados em memória
-    onUpdate(memoryProperties);
+    const q = query(
+      collection(db, 'properties'),
+      orderBy('createdAt', 'desc'),
+      limit(Math.min(Math.max(maxItems, 1), 100))
+    );
 
-    // Sincronização entre abas do mesmo navegador
-    const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEYS.PROPERTIES && e.newValue) {
-        try {
-          const parsed = JSON.parse(e.newValue);
-          if (Array.isArray(parsed)) {
-            memoryProperties = parsed;
-            onUpdate(memoryProperties);
-          }
-        } catch {}
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const items = snapshot.docs.map((d) =>
+          mapDocToProperty(d.id, d.data() as Record<string, unknown>)
+        );
+        callback(items);
+      },
+      (error) => {
+        console.warn('[Firestore] Erro ao subscrever imóveis:', error);
+        callback([]);
+        onError?.(error instanceof Error ? error : new Error(String(error)));
       }
-    };
+    );
+  },
 
-    if (typeof window !== 'undefined') {
-      window.addEventListener('storage', handleStorageChange);
+  async getPropertiesPage(
+    filters?: Partial<FilterState>,
+    cursorDoc?: QueryDocumentSnapshot<DocumentData> | null,
+    pageSize = 12
+  ): Promise<PropertiesPageResult> {
+    try {
+      const constraints: QueryConstraint[] = [];
+      if (filters?.dealType && filters.dealType !== 'todos') {
+        constraints.push(where('dealType', '==', filters.dealType));
+      }
+      if (filters?.category && filters.category !== 'todas' && filters.category !== 'todos') {
+        constraints.push(where('category', '==', filters.category));
+      }
+      if (filters?.province && filters.province !== 'todas') {
+        constraints.push(where('province', '==', filters.province));
+      }
+      constraints.push(orderBy('createdAt', 'desc'));
+      if (cursorDoc) {
+        constraints.push(startAfter(cursorDoc));
+      }
+      constraints.push(limit(pageSize + 1));
+
+      const snap = await getDocs(query(collection(db, 'properties'), ...constraints));
+      const hasMore = snap.docs.length > pageSize;
+      const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+      const items = docs.map((d) =>
+        mapDocToProperty(d.id, d.data() as Record<string, unknown>)
+      );
+      return {
+        items,
+        lastDoc: docs.length > 0 ? docs[docs.length - 1] : null,
+        hasMore,
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'properties');
     }
-
-    return () => {
-      propertyListeners.delete(onUpdate);
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('storage', handleStorageChange);
-      }
-    };
   },
 
   async getPropertyById(id: string): Promise<Property | null> {
-    return memoryProperties.find((p) => p.id === id) || null;
+    if (!id) return null;
+    try {
+      const snap = await getDoc(doc(db, 'properties', id));
+      if (!snap.exists()) return null;
+      return mapDocToProperty(snap.id, snap.data() as Record<string, unknown>);
+    } catch (error) {
+      console.warn('[Firestore] Falha ao ler imóvel:', id, error);
+      return null;
+    }
   },
 
-  async addProperty(
-    propertyData: Omit<Property, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  async saveProperty(
+    data: Partial<Property>,
+    id?: string
   ): Promise<string> {
-    const id = propertyData.id || `prop-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const fullProp: Property = {
-      ...propertyData,
-      id,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    return this.saveProperty(fullProp);
-  },
+    const user = auth.currentUser;
+    if (!user || user.isAnonymous) {
+      throw new Error('Sessão autenticada necessária para gravar imóveis.');
+    }
 
-  async updateProperty(id: string, propertyData: Partial<Property>): Promise<void> {
-    const existing = await this.getPropertyById(id);
-    const merged: Property = existing
-      ? {
-          ...existing,
-          ...propertyData,
-          id,
-          updatedAt: new Date().toISOString(),
-        }
-      : {
-          id,
-          title: propertyData.title || '',
-          code: propertyData.code || `AP-${Math.floor(1000 + Math.random() * 9000)}`,
-          dealType: propertyData.dealType || 'venda',
-          category: propertyData.category || '',
-          categoryName: propertyData.categoryName || '',
-          price: Number(propertyData.price || 0),
-          currency: propertyData.currency || 'AOA',
-          isNegotiable: Boolean(propertyData.isNegotiable),
-          province: propertyData.province || 'Luanda',
-          municipality: propertyData.municipality || 'Luanda',
-          neighborhood: propertyData.neighborhood || '',
-          addressReference: propertyData.addressReference,
-          area: Number(propertyData.area || 0),
-          bedrooms: Number(propertyData.bedrooms || 0),
-          bathrooms: Number(propertyData.bathrooms || 0),
-          parkingSpaces: Number(propertyData.parkingSpaces || 0),
-          condition: propertyData.condition || 'usado',
-          status: propertyData.status || 'disponivel',
-          isFeatured: Boolean(propertyData.isFeatured),
-          features: propertyData.features || [],
-          description: propertyData.description || '',
-          images: propertyData.images || [],
-          videoUrl: propertyData.videoUrl || null,
-          hasVideo: Boolean(propertyData.hasVideo),
-          viewsCount: Number(propertyData.viewsCount || 0),
-          publishedBy: propertyData.publishedBy || 'A.PANZO Imobiliária',
-          partnerCompanyName: propertyData.partnerCompanyName,
-          partnerId: propertyData.partnerId,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
+    const docId = id?.trim() || doc(collection(db, 'properties')).id;
+    const ref = doc(db, 'properties', docId);
+    let preserveOwnerUid: string | undefined;
+    let existingPartnerId: string | undefined;
+    let existingPartnerCompany: string | undefined;
+    let existingPublishedBy: string | undefined;
+    let existingPublishedByName: string | undefined;
+    let isUpdate = false;
 
-    await this.saveProperty(merged);
+    if (id) {
+      const existingSnap = await getDoc(ref);
+      if (existingSnap.exists()) {
+        isUpdate = true;
+        const existing = existingSnap.data() as Record<string, unknown>;
+        preserveOwnerUid = typeof existing.ownerUid === 'string' ? existing.ownerUid : undefined;
+        existingPartnerId = typeof existing.partnerId === 'string' ? existing.partnerId : undefined;
+        existingPartnerCompany =
+          typeof existing.partnerCompanyName === 'string' ? existing.partnerCompanyName : undefined;
+        existingPublishedBy =
+          typeof existing.publishedBy === 'string' ? existing.publishedBy : undefined;
+        existingPublishedByName =
+          typeof existing.publishedByName === 'string' ? existing.publishedByName : undefined;
+      }
+    }
+
+    const payload = mapPropertyToFirestore(
+      {
+        ...data,
+        code: normalizeCode(data.code),
+        partnerId: data.partnerId !== undefined ? data.partnerId : existingPartnerId,
+        partnerCompanyName:
+          data.partnerCompanyName !== undefined
+            ? data.partnerCompanyName
+            : existingPartnerCompany,
+        publishedBy: data.publishedBy !== undefined ? data.publishedBy : existingPublishedBy || user.uid,
+        publishedByName:
+          data.publishedByName !== undefined
+            ? data.publishedByName
+            : existingPublishedByName || user.displayName || user.email || '',
+      },
+      {
+        preserveOwnerUid,
+        fallbackOwnerUid: user.uid,
+      }
+    );
+
+    try {
+      if (isUpdate) {
+        await setDoc(
+          ref,
+          {
+            ...payload,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } else {
+        await setDoc(ref, {
+          ...payload,
+          viewsCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return docId;
+    } catch (error) {
+      handleFirestoreError(error, isUpdate ? OperationType.UPDATE : OperationType.CREATE, `properties/${docId}`);
+    }
   },
 
   async deleteProperty(id: string): Promise<void> {
-    const nextList = memoryProperties.filter((p) => p.id !== id);
-    notifyProperties(nextList);
+    if (!id) return;
+    try {
+      await deleteDoc(doc(db, 'properties', id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `properties/${id}`);
+    }
   },
 
   async incrementPropertyViews(id: string): Promise<void> {
-    const nextList = memoryProperties.map((p) => {
-      if (p.id === id) {
-        return { ...p, viewsCount: (p.viewsCount || 0) + 1 };
-      }
-      return p;
-    });
-    notifyProperties(nextList);
-  },
-
-  async saveProperty(property: Property): Promise<string> {
-    const id = property.id || `prop-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const code = property.code?.trim() || `AP-${Math.floor(1000 + Math.random() * 9000)}`;
-    const nowIso = new Date().toISOString();
-
-    const finalized: Property = {
-      ...property,
-      id,
-      code,
-      createdAt: property.createdAt || nowIso,
-      updatedAt: nowIso,
-      publishedBy: property.publishedBy || 'A.PANZO Imobiliária',
-    };
-
-    const nextList = [...memoryProperties];
-    const index = nextList.findIndex((p) => p.id === id);
-    if (index >= 0) {
-      nextList[index] = finalized;
-    } else {
-      nextList.unshift(finalized);
+    if (!id || !auth.currentUser) return;
+    try {
+      await updateDoc(doc(db, 'properties', id), {
+        viewsCount: increment(1),
+      });
+    } catch {
+      // View counter is best-effort and never blocks UX
     }
-
-    notifyProperties(nextList);
-    return id;
   },
 
-  /**
-   * Reseta e limpa todos os imóveis cadastrados (Solicitação explícita do utilizador)
-   */
   async resetAllProperties(): Promise<void> {
-    notifyProperties([]);
+    const snap = await getDocs(query(collection(db, 'properties'), limit(400)));
+    if (snap.empty) return;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
   },
 
-  /**
-   * Processamento e Upload de Imagens em Lote (Executado de forma segura no navegador)
-   */
-  async uploadBatchPropertyImages(
-    files: File[] | FileList,
-    onProgress?: (info: UploadProgressInfo) => void
-  ): Promise<string[]> {
-    const fileArray = Array.isArray(files) ? files : Array.from(files);
-    return batchUploadPropertyPhotos(fileArray, onProgress);
+  async loadDemoProperties(): Promise<void> {
+    throw new Error(
+      'Dados de demonstração desativados em produção. Publique imóveis reais com imagens no Cloudflare R2.'
+    );
   },
 
-  /**
-   * Portal do Parceiro / Corretores Credenciados (Área B12)
-   */
-  async getPartnerProfile(userId: string): Promise<PartnerProfile | null> {
-    const list = getStorageItem<PartnerProfile[]>(STORAGE_KEYS.PARTNERS, []);
-    return list.find((p) => p.userId === userId) || null;
-  },
-
-  async savePartnerProfile(profile: PartnerProfile): Promise<void> {
-    const list = getStorageItem<PartnerProfile[]>(STORAGE_KEYS.PARTNERS, []);
-    const index = list.findIndex((p) => p.id === profile.id || p.userId === profile.userId);
-    const nowIso = new Date().toISOString();
-
-    const record: PartnerProfile = {
-      ...profile,
-      updatedAt: nowIso,
-      createdAt: profile.createdAt || nowIso,
-      status: profile.status || 'pending',
-    };
-
-    if (index >= 0) {
-      list[index] = { ...list[index], ...record };
-    } else {
-      list.unshift(record);
+  async triggerAlertNotifications(propertyId: string): Promise<number> {
+    const user = auth.currentUser;
+    if (!user || user.isAnonymous) return 0;
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch('/api/properties/notify-alerts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ propertyId }),
+      });
+      if (!res.ok) return 0;
+      const data = (await res.json()) as { notifiedCount?: number };
+      return Number(data.notifiedCount || 0);
+    } catch {
+      return 0;
     }
-    setStorageItem(STORAGE_KEYS.PARTNERS, list);
+  },
+
+  async uploadBatchPropertyImages(
+    files: FileList | File[],
+    propertyId: string,
+    existingCount = 0,
+    onProgress?: (progress: UploadItemProgress) => void
+  ): Promise<{ uploaded: MediaItem[]; failed: { fileName: string; error: string }[] }> {
+    return uploadPropertyImagesToR2({ files, propertyId, existingCount, onProgress });
+  },
+
+  async hasPropertyReferences(params: {
+    categorySlug?: string;
+    province?: string;
+  }): Promise<boolean> {
+    const constraints: QueryConstraint[] = [];
+    if (params.categorySlug) {
+      constraints.push(where('category', '==', params.categorySlug));
+    }
+    if (params.province) {
+      constraints.push(where('province', '==', params.province));
+    }
+    if (constraints.length === 0) return false;
+    constraints.push(limit(1));
+    const snap = await getDocs(query(collection(db, 'properties'), ...constraints));
+    return !snap.empty;
+  },
+
+  // ==========================================
+  // 2. CATEGORIES & LOCATIONS (TTL cached)
+  // ==========================================
+  async getCategories(forceRefresh = false): Promise<Category[]> {
+    const now = Date.now();
+    if (!forceRefresh && categoriesCache && categoriesCache.expiresAt > now) {
+      return categoriesCache.data;
+    }
+    try {
+      const snap = await getDocs(query(collection(db, 'categories'), orderBy('order', 'asc')));
+      const data = snap.empty
+        ? DEFAULT_CATEGORIES
+        : snap.docs.map((d) => mapDocToCategory(d.id, d.data() as Record<string, unknown>));
+      categoriesCache = { data, expiresAt: now + CACHE_TTL_MS };
+      return data;
+    } catch (error) {
+      console.warn('[Firestore] Usando categorias padrão devido a erro de leitura:', error);
+      return DEFAULT_CATEGORIES;
+    }
+  },
+
+  async saveCategory(category: Partial<Category>, id?: string): Promise<string> {
+    const slug = sanitizeText(category.slug || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    const docId = id?.trim() || slug || `cat-${Date.now()}`;
+    try {
+      await setDoc(
+        doc(db, 'categories', docId),
+        {
+          name: sanitizeText(category.name || ''),
+          slug: slug || docId,
+          type: category.type || 'residential',
+          icon: sanitizeText(category.icon || 'Home'),
+          order: Number(category.order ?? 99),
+          isActive: category.isActive !== false,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      invalidateMetadataCache('categories');
+      return docId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `categories/${docId}`);
+    }
+  },
+
+  async deleteCategory(id: string): Promise<void> {
+    try {
+      await deleteDoc(doc(db, 'categories', id));
+      invalidateMetadataCache('categories');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `categories/${id}`);
+    }
+  },
+
+  async getLocations(forceRefresh = false): Promise<LocationConfig[]> {
+    const now = Date.now();
+    if (!forceRefresh && locationsCache && locationsCache.expiresAt > now) {
+      return locationsCache.data;
+    }
+    try {
+      const snap = await getDocs(query(collection(db, 'locations'), orderBy('order', 'asc')));
+      const data = snap.empty
+        ? ANGOLA_LOCATIONS
+        : snap.docs.map((d) => mapDocToLocation(d.id, d.data() as Record<string, unknown>));
+      locationsCache = { data, expiresAt: now + CACHE_TTL_MS };
+      return data;
+    } catch (error) {
+      console.warn('[Firestore] Usando localizações padrão devido a erro de leitura:', error);
+      return ANGOLA_LOCATIONS;
+    }
+  },
+
+  async saveLocation(location: Partial<LocationConfig>, id?: string): Promise<string> {
+    const docId =
+      id?.trim() ||
+      `loc-${sanitizeText(location.province || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')}`;
+    try {
+      await setDoc(
+        doc(db, 'locations', docId),
+        {
+          province: sanitizeText(location.province || ''),
+          municipalities: Array.isArray(location.municipalities)
+            ? location.municipalities.map((m) => sanitizeText(m)).filter(Boolean)
+            : [],
+          order: Number(location.order ?? 99),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      invalidateMetadataCache('locations');
+      return docId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `locations/${docId}`);
+    }
+  },
+
+  async deleteLocation(id: string): Promise<void> {
+    try {
+      await deleteDoc(doc(db, 'locations', id));
+      invalidateMetadataCache('locations');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `locations/${id}`);
+    }
+  },
+
+  // ==========================================
+  // 3. SITE SETTINGS (settings/public)
+  // ==========================================
+  async getSiteSettings(forceRefresh = false): Promise<SiteSettings> {
+    const now = Date.now();
+    if (!forceRefresh && settingsCache && settingsCache.expiresAt > now) {
+      return settingsCache.data;
+    }
+    try {
+      const snap = await getDoc(doc(db, 'settings', 'public'));
+      const data = snap.exists()
+        ? mapDocToSettings(snap.id, snap.data() as Record<string, unknown>)
+        : DEFAULT_SITE_SETTINGS;
+      settingsCache = { data, expiresAt: now + CACHE_TTL_MS };
+      return data;
+    } catch (error) {
+      console.warn('[Firestore] Usando configurações padrão devido a erro de leitura:', error);
+      return DEFAULT_SITE_SETTINGS;
+    }
+  },
+
+  async updateSiteSettings(settings: Partial<SiteSettings>): Promise<void> {
+    try {
+      await setDoc(
+        doc(db, 'settings', 'public'),
+        {
+          ...settings,
+          id: 'public',
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      invalidateMetadataCache('settings');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'settings/public');
+    }
+  },
+
+  // ==========================================
+  // 4. USERS & ADMINS (RBAC without hardcode)
+  // ==========================================
+  async recordUserLogin(user: {
+    uid: string;
+    email?: string | null;
+    displayName?: string | null;
+    photoURL?: string | null;
+    emailVerified?: boolean;
+    providerData?: { providerId: string }[];
+  }): Promise<void> {
+    if (!user?.uid) return;
+    try {
+      const userRef = doc(db, 'users', user.uid);
+      const existing = await getDoc(userRef);
+      const baseData: Record<string, unknown> = {
+        uid: user.uid,
+        email: sanitizeEmail(user.email || ''),
+        displayName: sanitizeText(user.displayName || 'Cliente'),
+        photoURL: user.photoURL || '',
+        emailVerified: Boolean(user.emailVerified),
+        lastLoginAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (!existing.exists()) {
+        baseData.role = 'client';
+        baseData.createdAt = serverTimestamp();
+      }
+      await setDoc(userRef, baseData, { merge: true });
+    } catch (error) {
+      console.warn('[Firestore] Falha ao atualizar perfil de utilizador:', error);
+    }
+  },
+
+  async getUserProfile(uid: string): Promise<UserProfile | null> {
+    if (!uid) return null;
+    try {
+      const snap = await getDoc(doc(db, 'users', uid));
+      if (!snap.exists()) return null;
+      const d = snap.data() as Record<string, unknown>;
+      return {
+        uid: snap.id,
+        displayName: String(d.displayName || ''),
+        email: String(d.email || ''),
+        phone: typeof d.phone === 'string' ? d.phone : undefined,
+        photoURL: typeof d.photoURL === 'string' ? d.photoURL : undefined,
+        role: d.role === 'admin' || d.role === 'partner' ? d.role : 'client',
+        emailVerified: Boolean(d.emailVerified),
+        createdAt: timestampToIso(d.createdAt),
+        updatedAt: timestampToIso(d.updatedAt),
+        lastLoginAt: d.lastLoginAt ? timestampToIso(d.lastLoginAt) : undefined,
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  async getAdminRecord(uid: string): Promise<AdminRecord | null> {
+    if (!uid) return null;
+    try {
+      const snap = await getDoc(doc(db, 'admins', uid));
+      if (!snap.exists()) return null;
+      const d = snap.data() as Record<string, unknown>;
+      if (d.active === false) return null;
+      return {
+        uid: snap.id,
+        level: d.level === 'super' ? 'super' : 'editor',
+        displayName: typeof d.displayName === 'string' ? d.displayName : undefined,
+        email: typeof d.email === 'string' ? d.email : undefined,
+        active: d.active !== false,
+        createdAt: timestampToIso(d.createdAt),
+        updatedAt: timestampToIso(d.updatedAt),
+        createdBy: typeof d.createdBy === 'string' ? d.createdBy : undefined,
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  async checkIsAdmin(uid?: string): Promise<boolean> {
+    const targetUid = uid || auth.currentUser?.uid;
+    if (!targetUid) return false;
+    const record = await this.getAdminRecord(targetUid);
+    return Boolean(record && record.active);
+  },
+
+  async getAdmins(): Promise<AdminRecord[]> {
+    try {
+      const snap = await getDocs(collection(db, 'admins'));
+      return snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          uid: d.id,
+          level: data.level === 'super' ? 'super' : 'editor',
+          displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
+          email: typeof data.email === 'string' ? data.email : undefined,
+          active: data.active !== false,
+          createdAt: timestampToIso(data.createdAt),
+          updatedAt: timestampToIso(data.updatedAt),
+          createdBy: typeof data.createdBy === 'string' ? data.createdBy : undefined,
+        };
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'admins');
+    }
+  },
+
+  // ==========================================
+  // 5. PARTNERS (Public + Private subdoc)
+  // ==========================================
+  async getPartnerProfile(userId: string): Promise<PartnerProfile | null> {
+    if (!userId) return null;
+    try {
+      const snap = await getDoc(doc(db, 'partners', userId));
+      if (!snap.exists()) return null;
+      const base = mapDocToPartner(snap.id, snap.data() as Record<string, unknown>);
+      try {
+        const privSnap = await getDoc(doc(db, 'partners', userId, 'private', 'info'));
+        if (privSnap.exists()) {
+          const p = privSnap.data() as Record<string, unknown>;
+          return {
+            ...base,
+            nif: String(p.nif || base.nif),
+            email: String(p.email || base.email),
+            phone: String(p.phone || base.phone),
+            address: String(p.address || base.address),
+            validationDocuments: String(p.validationDocuments || base.validationDocuments),
+            technicalResponsible: String(p.technicalResponsible || base.technicalResponsible),
+          };
+        }
+      } catch {
+        // Private subdoc not readable by non-owner / non-admin
+      }
+      return base;
+    } catch {
+      return null;
+    }
   },
 
   async getPartnerProfiles(): Promise<PartnerProfile[]> {
-    return getStorageItem<PartnerProfile[]>(STORAGE_KEYS.PARTNERS, []);
-  },
-
-  async updatePartnerStatus(id: string, status: 'active' | 'pending' | 'suspended'): Promise<void> {
-    const list = getStorageItem<PartnerProfile[]>(STORAGE_KEYS.PARTNERS, []);
-    const index = list.findIndex((p) => p.id === id);
-    if (index >= 0) {
-      list[index].status = status;
-      list[index].updatedAt = new Date().toISOString();
-      setStorageItem(STORAGE_KEYS.PARTNERS, list);
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'partners'), orderBy('createdAt', 'desc'), limit(100))
+      );
+      const profiles = await Promise.all(
+        snap.docs.map(async (d) => {
+          const base = mapDocToPartner(d.id, d.data() as Record<string, unknown>);
+          try {
+            const privSnap = await getDoc(doc(db, 'partners', d.id, 'private', 'info'));
+            if (privSnap.exists()) {
+              const p = privSnap.data() as Record<string, unknown>;
+              return {
+                ...base,
+                nif: String(p.nif || base.nif),
+                email: String(p.email || base.email),
+                phone: String(p.phone || base.phone),
+                address: String(p.address || base.address),
+                validationDocuments: String(p.validationDocuments || base.validationDocuments),
+                technicalResponsible: String(p.technicalResponsible || base.technicalResponsible),
+              };
+            }
+          } catch {
+            // Non-admin caller
+          }
+          return base;
+        })
+      );
+      return profiles;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'partners');
     }
   },
 
-  /**
-   * Favoritos dos Clientes
-   */
-  async getUserFavorites(userId: string): Promise<Favorite[]> {
-    const all = getStorageItem<Record<string, Favorite[]>>(STORAGE_KEYS.FAVORITES, {});
-    return all[userId] || [];
-  },
+  async savePartnerProfile(
+    profile: Partial<PartnerProfile>,
+    userId: string
+  ): Promise<void> {
+    if (!userId) throw new Error('Utilizador inválido.');
+    const partnerRef = doc(db, 'partners', userId);
+    const privateRef = doc(db, 'partners', userId, 'private', 'info');
 
-  async addFavorite(userId: string, propertyId: string): Promise<void> {
-    const all = getStorageItem<Record<string, Favorite[]>>(STORAGE_KEYS.FAVORITES, {});
-    const userFavs = all[userId] || [];
-    if (!userFavs.some((f) => f.propertyId === propertyId)) {
-      userFavs.push({
-        id: `${userId}_${propertyId}`,
+    try {
+      const existingSnap = await getDoc(partnerRef);
+      const isNew = !existingSnap.exists();
+      const currentStatus: PartnerStatus = isNew
+        ? 'pending'
+        : ((existingSnap.data()?.status as PartnerStatus) || 'pending');
+
+      // Public-safe partner summary (no NIF / raw docs exposed publicly)
+      const publicPayload: Record<string, unknown> = {
         userId,
-        propertyId,
-        createdAt: new Date().toISOString(),
-      });
-      all[userId] = userFavs;
-      setStorageItem(STORAGE_KEYS.FAVORITES, all);
-
-      // Notifica listeners
-      const listeners = favoriteListeners.get(userId);
-      if (listeners) {
-        listeners.forEach((fn) => fn(userFavs.map((f) => ({ id: f.id, propertyId: f.propertyId }))));
-      }
-    }
-  },
-
-  async removeFavorite(userId: string, propertyId: string): Promise<void> {
-    const all = getStorageItem<Record<string, Favorite[]>>(STORAGE_KEYS.FAVORITES, {});
-    const userFavs = all[userId] || [];
-    all[userId] = userFavs.filter((f) => f.propertyId !== propertyId);
-    setStorageItem(STORAGE_KEYS.FAVORITES, all);
-
-    const listeners = favoriteListeners.get(userId);
-    if (listeners) {
-      listeners.forEach((fn) => fn(all[userId].map((f) => ({ id: f.id, propertyId: f.propertyId }))));
-    }
-  },
-
-  async syncLocalFavoritesToUser(userId: string, propertyIds: string[]): Promise<void> {
-    for (const propId of propertyIds) {
-      await this.addFavorite(userId, propId);
-    }
-  },
-
-  subscribeFavorites(
-    userId: string,
-    onUpdate: (favs: { id: string; propertyId: string }[]) => void
-  ): () => void {
-    if (!favoriteListeners.has(userId)) {
-      favoriteListeners.set(userId, new Set());
-    }
-    const set = favoriteListeners.get(userId)!;
-    set.add(onUpdate);
-
-    this.getUserFavorites(userId).then((list) => {
-      onUpdate(list.map((f) => ({ id: f.id, propertyId: f.propertyId })));
-    });
-
-    return () => {
-      set.delete(onUpdate);
-    };
-  },
-
-  /**
-   * Alertas de Imóveis (Radar Imobiliário)
-   */
-  async getUserAlerts(userId: string): Promise<PropertyAlert[]> {
-    const all = getStorageItem<Record<string, PropertyAlert[]>>(STORAGE_KEYS.ALERTS, {});
-    return all[userId] || [];
-  },
-
-  async savePropertyAlert(alert: PropertyAlert): Promise<void> {
-    const all = getStorageItem<Record<string, PropertyAlert[]>>(STORAGE_KEYS.ALERTS, {});
-    const list = all[alert.userId] || [];
-    const index = list.findIndex((a) => a.id === alert.id);
-    if (index >= 0) {
-      list[index] = alert;
-    } else {
-      list.unshift(alert);
-    }
-    all[alert.userId] = list;
-    setStorageItem(STORAGE_KEYS.ALERTS, all);
-
-    const listeners = alertListeners.get(alert.userId);
-    if (listeners) {
-      listeners.forEach((fn) => fn(list));
-    }
-  },
-
-  async deletePropertyAlert(alertId: string): Promise<void> {
-    const all = getStorageItem<Record<string, PropertyAlert[]>>(STORAGE_KEYS.ALERTS, {});
-    for (const userId of Object.keys(all)) {
-      all[userId] = all[userId].filter((a) => a.id !== alertId);
-      const listeners = alertListeners.get(userId);
-      if (listeners) {
-        listeners.forEach((fn) => fn(all[userId]));
-      }
-    }
-    setStorageItem(STORAGE_KEYS.ALERTS, all);
-  },
-
-  async togglePropertyAlertActive(alertId: string, currentActive: boolean): Promise<void> {
-    const all = getStorageItem<Record<string, PropertyAlert[]>>(STORAGE_KEYS.ALERTS, {});
-    for (const userId of Object.keys(all)) {
-      const target = all[userId].find((a) => a.id === alertId);
-      if (target) {
-        target.active = !currentActive;
-        const listeners = alertListeners.get(userId);
-        if (listeners) {
-          listeners.forEach((fn) => fn(all[userId]));
-        }
-      }
-    }
-    setStorageItem(STORAGE_KEYS.ALERTS, all);
-  },
-
-  subscribePropertyAlerts(
-    userId: string,
-    onUpdate: (alerts: PropertyAlert[]) => void
-  ): () => void {
-    if (!alertListeners.has(userId)) {
-      alertListeners.set(userId, new Set());
-    }
-    const set = alertListeners.get(userId)!;
-    set.add(onUpdate);
-
-    this.getUserAlerts(userId).then((list) => onUpdate(list));
-
-    return () => {
-      set.delete(onUpdate);
-    };
-  },
-
-  matchesAlert(property: Property, alert: PropertyAlert): boolean {
-    if (!alert.active) return false;
-    if (alert.dealType !== 'todos' && property.dealType !== alert.dealType) return false;
-    if (alert.category && property.category !== alert.category) return false;
-    if (alert.province && property.province.toLowerCase() !== alert.province.toLowerCase()) return false;
-    if (alert.municipality && property.municipality.toLowerCase() !== alert.municipality.toLowerCase()) return false;
-    if (alert.bedrooms && alert.bedrooms !== 'todos') {
-      const bCount = Number(alert.bedrooms.replace('+', ''));
-      if (alert.bedrooms.includes('+')) {
-        if (property.bedrooms < bCount) return false;
+        companyName: sanitizeText(profile.companyName || ''),
+        province: sanitizeText(profile.province || ''),
+        municipality: sanitizeText(profile.municipality || ''),
+        technicalResponsible: sanitizeText(profile.technicalResponsible || ''),
+        updatedAt: serverTimestamp(),
+      };
+      if (isNew) {
+        publicPayload.status = 'pending';
+        publicPayload.verified = false;
+        publicPayload.createdAt = serverTimestamp();
       } else {
-        if (property.bedrooms !== bCount) return false;
+        publicPayload.status = currentStatus;
+        publicPayload.verified = currentStatus === 'active';
       }
-    }
-    if (alert.minPrice !== '' && property.price < Number(alert.minPrice)) return false;
-    if (alert.maxPrice !== '' && property.price > Number(alert.maxPrice)) return false;
-    if (alert.keyword) {
-      const kw = alert.keyword.toLowerCase();
-      const inTitle = property.title.toLowerCase().includes(kw);
-      const inDesc = property.description.toLowerCase().includes(kw);
-      const inNeigh = (property.neighborhood || '').toLowerCase().includes(kw);
-      if (!inTitle && !inDesc && !inNeigh) return false;
-    }
-    return true;
-  },
 
-  /**
-   * Notificações de Alertas de Imóveis
-   */
-  async createAlertNotification(notif: AlertNotification): Promise<void> {
-    const all = getStorageItem<Record<string, AlertNotification[]>>(STORAGE_KEYS.NOTIFICATIONS, {});
-    const list = all[notif.userId] || [];
-    if (!list.some((n) => n.id === notif.id)) {
-      list.unshift(notif);
-      all[notif.userId] = list;
-      setStorageItem(STORAGE_KEYS.NOTIFICATIONS, all);
+      const privatePayload: Record<string, unknown> = {
+        partnerId: userId,
+        nif: sanitizeText(profile.nif || ''),
+        email: sanitizeEmail(profile.email || ''),
+        phone: sanitizePhone(profile.phone || ''),
+        address: sanitizeText(profile.address || ''),
+        validationDocuments: sanitizeText(profile.validationDocuments || ''),
+        technicalResponsible: sanitizeText(profile.technicalResponsible || ''),
+        updatedAt: serverTimestamp(),
+      };
 
-      const listeners = notificationListeners.get(notif.userId);
-      if (listeners) {
-        listeners.forEach((fn) => fn(list));
-      }
+      const batch = writeBatch(db);
+      batch.set(partnerRef, publicPayload, { merge: true });
+      batch.set(privateRef, privatePayload, { merge: true });
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `partners/${userId}`);
     }
   },
 
-  async markNotificationRead(notificationId: string): Promise<void> {
-    const all = getStorageItem<Record<string, AlertNotification[]>>(STORAGE_KEYS.NOTIFICATIONS, {});
-    for (const userId of Object.keys(all)) {
-      const target = all[userId].find((n) => n.id === notificationId);
-      if (target) {
-        target.read = true;
-        const listeners = notificationListeners.get(userId);
-        if (listeners) {
-          listeners.forEach((fn) => fn(all[userId]));
-        }
-      }
-    }
-    setStorageItem(STORAGE_KEYS.NOTIFICATIONS, all);
-  },
-
-  async markAllNotificationsRead(userId: string, unreadIds: string[]): Promise<void> {
-    const all = getStorageItem<Record<string, AlertNotification[]>>(STORAGE_KEYS.NOTIFICATIONS, {});
-    const list = all[userId] || [];
-    list.forEach((n) => {
-      if (unreadIds.includes(n.id)) {
-        n.read = true;
-      }
-    });
-    setStorageItem(STORAGE_KEYS.NOTIFICATIONS, all);
-
-    const listeners = notificationListeners.get(userId);
-    if (listeners) {
-      listeners.forEach((fn) => fn(list));
-    }
-  },
-
-  async deleteNotification(notificationId: string): Promise<void> {
-    const all = getStorageItem<Record<string, AlertNotification[]>>(STORAGE_KEYS.NOTIFICATIONS, {});
-    for (const userId of Object.keys(all)) {
-      all[userId] = all[userId].filter((n) => n.id !== notificationId);
-      const listeners = notificationListeners.get(userId);
-      if (listeners) {
-        listeners.forEach((fn) => fn(all[userId]));
-      }
-    }
-    setStorageItem(STORAGE_KEYS.NOTIFICATIONS, all);
-  },
-
-  subscribeAlertNotifications(
+  async updatePartnerStatus(
     userId: string,
-    onUpdate: (notifs: AlertNotification[]) => void
-  ): () => void {
-    if (!notificationListeners.has(userId)) {
-      notificationListeners.set(userId, new Set());
+    status: PartnerStatus,
+    reason?: string
+  ): Promise<{ claimsSynced: boolean; warning?: string }> {
+    const user = auth.currentUser;
+    if (!user) throw new Error('Sessão expirada.');
+
+    let claimsSynced = false;
+    let warning: string | undefined;
+
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch('/api/admin/set-role', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          action: 'set_partner_status',
+          targetUid: userId,
+          status,
+          reason,
+        }),
+      });
+      if (res.ok) {
+        claimsSynced = true;
+        return { claimsSynced };
+      }
+      if (res.status !== 503) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody?.error || `Erro HTTP ${res.status} ao atualizar parceiro.`);
+      }
+      warning =
+        'Estado atualizado no Firestore. Configure FIREBASE_CLIENT_EMAIL e FIREBASE_PRIVATE_KEY na Vercel para sincronizar Custom Claims automaticamente.';
+    } catch (err) {
+      if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+        warning = err.message;
+      }
     }
-    const set = notificationListeners.get(userId)!;
-    set.add(onUpdate);
 
-    const all = getStorageItem<Record<string, AlertNotification[]>>(STORAGE_KEYS.NOTIFICATIONS, {});
-    onUpdate(all[userId] || []);
-
-    return () => {
-      set.delete(onUpdate);
-    };
-  },
-
-  /**
-   * Chat Online e Mensagens de Atendimento
-   */
-  async saveConversation(conv: Conversation): Promise<void> {
-    const list = getStorageItem<Conversation[]>(STORAGE_KEYS.CONVERSATIONS, []);
-    const index = list.findIndex((c) => c.id === conv.id);
-    if (index >= 0) {
-      list[index] = { ...list[index], ...conv, lastMessageAt: new Date().toISOString() };
-    } else {
-      list.unshift({ ...conv, lastMessageAt: new Date().toISOString() });
+    try {
+      await setDoc(
+        doc(db, 'partners', userId),
+        {
+          status,
+          verified: status === 'active',
+          rejectionReason: sanitizeText(reason || ''),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      return { claimsSynced, warning };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `partners/${userId}`);
     }
-    notifyConversations(list);
   },
 
-  async saveMessage(msg: Message): Promise<void> {
-    const allMessages = getStorageItem<Record<string, Message[]>>(STORAGE_KEYS.MESSAGES, {});
-    const list = allMessages[msg.conversationId] || [];
-    list.push(msg);
-    notifyMessages(msg.conversationId, list);
-  },
-
+  // ==========================================
+  // 6. REAL-TIME CHAT (conversations + messages)
+  // ==========================================
   subscribeConversations(
-    onUpdate: (conversations: Conversation[]) => void,
-    _onError?: (err: Error) => void
+    callback: (conversations: Conversation[]) => void,
+    limitCount = 25
   ): () => void {
-    conversationListeners.add(onUpdate);
-    const list = getStorageItem<Conversation[]>(STORAGE_KEYS.CONVERSATIONS, []);
-    onUpdate(list);
-
-    return () => {
-      conversationListeners.delete(onUpdate);
-    };
+    const q = query(
+      collection(db, 'conversations'),
+      orderBy('lastMessageAt', 'desc'),
+      limit(Math.min(limitCount, 50))
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        callback(
+          snap.docs.map((d) =>
+            mapDocToConversation(d.id, d.data() as Record<string, unknown>)
+          )
+        );
+      },
+      (err) => {
+        console.warn('[Firestore] Erro ao subscrever conversas:', err);
+        callback([]);
+      }
+    );
   },
 
   subscribeMessages(
     conversationId: string,
-    onUpdate: (messages: Message[]) => void,
-    _onError?: (err: Error) => void
+    callback: (messages: Message[]) => void,
+    limitCount = 50
   ): () => void {
-    if (!messageListeners.has(conversationId)) {
-      messageListeners.set(conversationId, new Set());
+    if (!conversationId) {
+      callback([]);
+      return () => undefined;
     }
-    const set = messageListeners.get(conversationId)!;
-    set.add(onUpdate);
-
-    const all = getStorageItem<Record<string, Message[]>>(STORAGE_KEYS.MESSAGES, {});
-    onUpdate(all[conversationId] || []);
-
-    return () => {
-      set.delete(onUpdate);
-    };
+    const q = query(
+      collection(db, 'conversations', conversationId, 'messages'),
+      orderBy('createdAt', 'asc'),
+      limit(limitCount)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        callback(
+          snap.docs.map((d) =>
+            mapDocToMessage(d.id, conversationId, d.data() as Record<string, unknown>)
+          )
+        );
+      },
+      (err) => {
+        console.warn('[Firestore] Erro ao subscrever mensagens:', err);
+        callback([]);
+      }
+    );
   },
 
-  async markConversationRead(conversationId: string, isAdminRole: boolean): Promise<void> {
-    const list = getStorageItem<Conversation[]>(STORAGE_KEYS.CONVERSATIONS, []);
-    const target = list.find((c) => c.id === conversationId);
-    if (target) {
-      if (isAdminRole) {
-        target.unreadByAdmin = 0;
-      } else {
-        target.unreadByUser = 0;
+  async findOrCreateConversation(params: {
+    visitorId: string;
+    clientName: string;
+    clientPhone?: string;
+    clientEmail?: string;
+    propertyId?: string;
+    propertyCode?: string;
+    propertyTitle?: string;
+  }): Promise<string> {
+    const q = query(
+      collection(db, 'conversations'),
+      where('visitorId', '==', params.visitorId),
+      orderBy('lastMessageAt', 'desc'),
+      limit(1)
+    );
+    try {
+      const snap = await getDocs(q);
+      const openDoc = snap.docs.find((d) => d.data().status !== 'closed');
+      if (openDoc) {
+        return openDoc.id;
       }
-      notifyConversations(list);
+    } catch {
+      // Proceed to create a new conversation document
+    }
+
+    const ref = doc(collection(db, 'conversations'));
+    await setDoc(ref, {
+      visitorId: params.visitorId,
+      displayName: sanitizeText(params.clientName || 'Cliente'),
+      clientName: sanitizeText(params.clientName || 'Cliente'),
+      clientPhone: sanitizePhone(params.clientPhone || ''),
+      clientEmail: sanitizeEmail(params.clientEmail || ''),
+      status: 'open' as ConversationStatus,
+      lastMessage: '',
+      lastMessageAt: serverTimestamp(),
+      unreadByAdmin: 0,
+      unreadByClient: 0,
+      unreadByUser: 0,
+      propertyId: params.propertyId || '',
+      propertyInterestId: params.propertyId || '',
+      propertyCode: sanitizeText(params.propertyCode || ''),
+      propertyTitle: sanitizeText(params.propertyTitle || ''),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  },
+
+  async sendClientMessage(params: {
+    conversationId: string;
+    visitorId: string;
+    clientName: string;
+    clientPhone?: string;
+    text: string;
+    propertyId?: string;
+    propertyTitle?: string;
+    propertyCode?: string;
+    botReplyText?: string;
+  }): Promise<string> {
+    const cleanText = sanitizeText(params.text);
+    if (!cleanText) throw new Error('A mensagem não pode estar vazia.');
+
+    let convId = params.conversationId;
+    if (!convId) {
+      convId = await this.findOrCreateConversation({
+        visitorId: params.visitorId,
+        clientName: params.clientName,
+        clientPhone: params.clientPhone,
+        propertyId: params.propertyId,
+        propertyCode: params.propertyCode,
+        propertyTitle: params.propertyTitle,
+      });
+    }
+
+    const convRef = doc(db, 'conversations', convId);
+    const msgRef = doc(collection(db, 'conversations', convId, 'messages'));
+    const batch = writeBatch(db);
+
+    batch.set(msgRef, {
+      conversationId: convId,
+      sender: 'user',
+      senderRole: 'client' as MessageSenderRole,
+      senderUid: params.visitorId,
+      senderName: sanitizeText(params.clientName || 'Cliente'),
+      text: cleanText,
+      read: false,
+      createdAt: serverTimestamp(),
+      timestamp: serverTimestamp(),
+    });
+
+    batch.set(
+      convRef,
+      {
+        visitorId: params.visitorId,
+        displayName: sanitizeText(params.clientName || 'Cliente'),
+        clientName: sanitizeText(params.clientName || 'Cliente'),
+        clientPhone: sanitizePhone(params.clientPhone || ''),
+        lastMessage: cleanText,
+        lastMessageAt: serverTimestamp(),
+        unreadByAdmin: increment(1),
+        propertyId: params.propertyId || '',
+        propertyInterestId: params.propertyId || '',
+        propertyCode: sanitizeText(params.propertyCode || ''),
+        propertyTitle: sanitizeText(params.propertyTitle || ''),
+        status: 'open' as ConversationStatus,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    if (params.botReplyText) {
+      const botMsgRef = doc(collection(db, 'conversations', convId, 'messages'));
+      batch.set(botMsgRef, {
+        conversationId: convId,
+        sender: 'admin',
+        senderRole: 'bot' as MessageSenderRole,
+        senderUid: 'assistant-v1',
+        senderName: 'Assistente A.PANZO',
+        text: sanitizeText(params.botReplyText),
+        read: false,
+        createdAt: serverTimestamp(),
+        timestamp: serverTimestamp(),
+      });
+    }
+
+    try {
+      await batch.commit();
+      return convId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `conversations/${convId}`);
     }
   },
 
   async sendAdminReply(
     conversationId: string,
-    adminNameOrText: string,
-    possibleReplyText?: string
+    text: string,
+    adminName = 'Consultor A.PANZO'
   ): Promise<void> {
-    const senderName = possibleReplyText ? adminNameOrText : 'Equipa A.PANZO';
-    const replyText = possibleReplyText ? possibleReplyText : adminNameOrText;
-
-    const msgId = `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    await this.saveMessage({
-      id: msgId,
+    const cleanText = sanitizeText(text);
+    if (!cleanText || !conversationId) return;
+    const convRef = doc(db, 'conversations', conversationId);
+    const msgRef = doc(collection(db, 'conversations', conversationId, 'messages'));
+    const batch = writeBatch(db);
+    batch.set(msgRef, {
       conversationId,
       sender: 'admin',
-      senderName,
-      text: replyText,
-      timestamp: new Date().toISOString(),
-      read: true,
-    });
-
-    const list = getStorageItem<Conversation[]>(STORAGE_KEYS.CONVERSATIONS, []);
-    const target = list.find((c) => c.id === conversationId);
-    if (target) {
-      target.lastMessage = replyText;
-      target.lastMessageAt = new Date().toISOString();
-      target.unreadByUser = (target.unreadByUser || 0) + 1;
-      notifyConversations(list);
-    }
-  },
-
-  async sendClientMessage(
-    conversationId: string,
-    visitorId: string,
-    clientName: string,
-    clientPhone: string,
-    text: string,
-    propertyPayload?: { id: string; title: string }
-  ): Promise<void> {
-    await this.saveConversation({
-      id: conversationId,
-      visitorId,
-      clientName,
-      clientPhone,
-      lastMessage: text,
-      lastMessageAt: new Date().toISOString(),
-      unreadByAdmin: 1,
-      unreadByUser: 0,
-      propertyInterestId: propertyPayload?.id,
-      propertyTitle: propertyPayload?.title,
-      createdAt: new Date().toISOString(),
-    });
-
-    await this.saveMessage({
-      id: `msg-${Date.now()}`,
-      conversationId,
-      sender: 'user',
-      senderName: clientName,
-      text,
-      timestamp: new Date().toISOString(),
+      senderRole: 'admin' as MessageSenderRole,
+      senderUid: auth.currentUser?.uid || '',
+      senderName: sanitizeText(adminName),
+      text: cleanText,
       read: false,
+      createdAt: serverTimestamp(),
+      timestamp: serverTimestamp(),
+    });
+    batch.set(
+      convRef,
+      {
+        lastMessage: cleanText,
+        lastMessageAt: serverTimestamp(),
+        unreadByAdmin: 0,
+        unreadByClient: increment(1),
+        unreadByUser: increment(1),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `conversations/${conversationId}/messages`);
+    }
+  },
+
+  async markConversationRead(
+    conversationId: string,
+    reader: 'admin' | 'client' | 'user'
+  ): Promise<void> {
+    if (!conversationId) return;
+    try {
+      await updateDoc(doc(db, 'conversations', conversationId), {
+        ...(reader === 'admin'
+          ? { unreadByAdmin: 0 }
+          : { unreadByClient: 0, unreadByUser: 0 }),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-critical
+    }
+  },
+
+  async updateConversationStatus(
+    conversationId: string,
+    status: ConversationStatus
+  ): Promise<void> {
+    if (!conversationId) return;
+    await updateDoc(doc(db, 'conversations', conversationId), {
+      status,
+      updatedAt: serverTimestamp(),
     });
   },
 
-  /**
-   * Registra e sincroniza login de usuário no sistema
-   */
-  async recordUserLogin(
-    uid: string,
-    email: string,
-    displayName: string,
-    photoUrl: string
-  ): Promise<void> {
-    const users = getStorageItem<any[]>(STORAGE_KEYS.USERS, []);
-    const index = users.findIndex((u) => u.uid === uid);
-    const nowIso = new Date().toISOString();
-    const role = email && email.toLowerCase() === 'anoterlove132@gmail.com' ? 'admin' : 'user';
-
-    const record = {
-      uid,
-      email,
-      displayName,
-      photoUrl,
-      role,
-      lastLoginAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    if (index >= 0) {
-      users[index] = { ...users[index], ...record };
-    } else {
-      users.push({ ...record, createdAt: nowIso });
-    }
-    setStorageItem(STORAGE_KEYS.USERS, users);
-  },
-
-  /**
-   * Exportação completa de backup da base de dados em arquivo JSON
-   */
-  exportDatabaseBackup(): void {
-    if (typeof window === 'undefined') return;
+  // ==========================================
+  // 7. LEADS
+  // ==========================================
+  async saveLead(lead: Omit<Lead, 'id' | 'createdAt' | 'status'>): Promise<string> {
     try {
-      const backupData = {
-        exportedAt: new Date().toISOString(),
-        site: 'A.PANZO Imobiliária',
-        properties: memoryProperties,
-        categories: getStorageItem(STORAGE_KEYS.CATEGORIES, DEFAULT_CATEGORIES),
-        locations: getStorageItem(STORAGE_KEYS.LOCATIONS, ANGOLA_LOCATIONS),
-        settings: getStorageItem(STORAGE_KEYS.SETTINGS, DEFAULT_SITE_SETTINGS),
-        partners: getStorageItem(STORAGE_KEYS.PARTNERS, []),
-        conversations: getStorageItem(STORAGE_KEYS.CONVERSATIONS, []),
-      };
-
-      const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `backup_apanzo_imobiliaria_${new Date().toISOString().split('T')[0]}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      console.error('Erro ao exportar backup:', e);
+      const ref = await addDoc(collection(db, 'leads'), {
+        name: sanitizeText(lead.name),
+        phone: sanitizePhone(lead.phone),
+        email: sanitizeEmail(lead.email || ''),
+        message: sanitizeText(lead.message || ''),
+        source: lead.source,
+        propertyId: lead.propertyId || '',
+        propertyCode: sanitizeText(lead.propertyCode || ''),
+        propertyTitle: sanitizeText(lead.propertyTitle || ''),
+        partnerId: lead.partnerId || '',
+        ownerUid: lead.ownerUid || '',
+        userUid: auth.currentUser?.uid || lead.userUid || '',
+        status: 'new',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return ref.id;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'leads');
     }
   },
 
+  async getLeads(limitCount = 50): Promise<Lead[]> {
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'leads'), orderBy('createdAt', 'desc'), limit(limitCount))
+      );
+      return snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          name: String(data.name || ''),
+          phone: String(data.phone || ''),
+          email: typeof data.email === 'string' ? data.email : undefined,
+          message: typeof data.message === 'string' ? data.message : undefined,
+          source:
+            data.source === 'chat' || data.source === 'whatsapp' || data.source === 'contact_form'
+              ? data.source
+              : 'property_modal',
+          propertyId: typeof data.propertyId === 'string' ? data.propertyId : undefined,
+          propertyCode: typeof data.propertyCode === 'string' ? data.propertyCode : undefined,
+          propertyTitle: typeof data.propertyTitle === 'string' ? data.propertyTitle : undefined,
+          partnerId: typeof data.partnerId === 'string' ? data.partnerId : undefined,
+          ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : undefined,
+          userUid: typeof data.userUid === 'string' ? data.userUid : undefined,
+          status:
+            data.status === 'contacted' || data.status === 'qualified' || data.status === 'closed'
+              ? data.status
+              : 'new',
+          createdAt: timestampToIso(data.createdAt),
+          updatedAt: data.updatedAt ? timestampToIso(data.updatedAt) : undefined,
+        };
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'leads');
+    }
+  },
+
+  async updateLeadStatus(leadId: string, status: Lead['status']): Promise<void> {
+    await updateDoc(doc(db, 'leads', leadId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  },
+
+  // ==========================================
+  // 8. FAVORITES (users/{uid}/favorites)
+  // ==========================================
+  subscribeFavorites(
+    userId: string,
+    callback: (favorites: Favorite[]) => void
+  ): () => void {
+    if (!userId) {
+      callback([]);
+      return () => undefined;
+    }
+    const q = query(collection(db, 'users', userId, 'favorites'), limit(200));
+    return onSnapshot(
+      q,
+      (snap) => {
+        callback(
+          snap.docs.map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            return {
+              id: d.id,
+              userId,
+              propertyId: String(data.propertyId || d.id),
+              createdAt: timestampToIso(data.createdAt),
+            };
+          })
+        );
+      },
+      () => callback([])
+    );
+  },
+
+  async addFavorite(userId: string, propertyId: string): Promise<void> {
+    if (!userId || !propertyId) return;
+    try {
+      await setDoc(doc(db, 'users', userId, 'favorites', propertyId), {
+        userId,
+        propertyId,
+        createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${userId}/favorites/${propertyId}`);
+    }
+  },
+
+  async removeFavorite(userId: string, propertyId: string): Promise<void> {
+    if (!userId || !propertyId) return;
+    try {
+      await deleteDoc(doc(db, 'users', userId, 'favorites', propertyId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${userId}/favorites/${propertyId}`);
+    }
+  },
+
+  async syncLocalFavoritesToUser(userId: string, propertyIds: string[]): Promise<void> {
+    if (!userId || propertyIds.length === 0) return;
+    const batch = writeBatch(db);
+    propertyIds.slice(0, 100).forEach((propertyId) => {
+      batch.set(
+        doc(db, 'users', userId, 'favorites', propertyId),
+        { userId, propertyId, createdAt: serverTimestamp() },
+        { merge: true }
+      );
+    });
+    await batch.commit();
+  },
+
+  // ==========================================
+  // 9. ALERTS & NOTIFICATIONS (users/{uid}/*)
+  // ==========================================
+  subscribePropertyAlerts(
+    userId: string,
+    callback: (alerts: PropertyAlert[]) => void
+  ): () => void {
+    if (!userId) {
+      callback([]);
+      return () => undefined;
+    }
+    const q = query(
+      collection(db, 'users', userId, 'alerts'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        callback(
+          snap.docs.map((d) =>
+            mapDocToAlert(d.id, userId, d.data() as Record<string, unknown>)
+          )
+        );
+      },
+      () => callback([])
+    );
+  },
+
+  async savePropertyAlert(
+    alertData: Omit<PropertyAlert, 'id' | 'createdAt'>,
+    existingId?: string
+  ): Promise<string> {
+    const userId = alertData.userId || auth.currentUser?.uid;
+    if (!userId) throw new Error('Inicie sessão para guardar alertas.');
+    const docId = existingId || doc(collection(db, 'users', userId, 'alerts')).id;
+    try {
+      await setDoc(
+        doc(db, 'users', userId, 'alerts', docId),
+        {
+          userId,
+          name: sanitizeText(alertData.name),
+          dealType: alertData.dealType || 'todos',
+          category: sanitizeText(alertData.category || 'todos'),
+          categoryName: sanitizeText(alertData.categoryName || ''),
+          province: sanitizeText(alertData.province || 'todas'),
+          municipality: sanitizeText(alertData.municipality || 'todos'),
+          bedrooms: sanitizeText(alertData.bedrooms || 'todos'),
+          currency: alertData.currency || 'AOA',
+          minPrice: alertData.minPrice === '' ? null : Number(alertData.minPrice),
+          maxPrice: alertData.maxPrice === '' ? null : Number(alertData.maxPrice),
+          keyword: sanitizeText(alertData.keyword || ''),
+          notifyChannel: alertData.notifyChannel || 'app',
+          active: alertData.active !== false,
+          ...(existingId ? {} : { createdAt: serverTimestamp() }),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      return docId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${userId}/alerts/${docId}`);
+    }
+  },
+
+  async deletePropertyAlert(alertId: string, userId?: string): Promise<void> {
+    const uid = userId || auth.currentUser?.uid;
+    if (!uid || !alertId) return;
+    await deleteDoc(doc(db, 'users', uid, 'alerts', alertId));
+  },
+
+  async togglePropertyAlertActive(
+    alertId: string,
+    active: boolean,
+    userId?: string
+  ): Promise<void> {
+    const uid = userId || auth.currentUser?.uid;
+    if (!uid || !alertId) return;
+    await updateDoc(doc(db, 'users', uid, 'alerts', alertId), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+  },
+
+  subscribeAlertNotifications(
+    userId: string,
+    callback: (notifications: AlertNotification[]) => void
+  ): () => void {
+    if (!userId) {
+      callback([]);
+      return () => undefined;
+    }
+    const q = query(
+      collection(db, 'users', userId, 'notifications'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        callback(
+          snap.docs.map((d) =>
+            mapDocToNotification(d.id, userId, d.data() as Record<string, unknown>)
+          )
+        );
+      },
+      () => callback([])
+    );
+  },
+
+  async createAlertNotification(
+    userId: string,
+    notif: Omit<AlertNotification, 'id' | 'userId' | 'createdAt'>
+  ): Promise<void> {
+    // Client-side notifications are only allowed to be read/marked/deleted by owner;
+    // server endpoint /api/properties/notify-alerts writes real cross-user notifications.
+    void userId;
+    void notif;
+  },
+
+  async markNotificationRead(notificationId: string, userId?: string): Promise<void> {
+    const uid = userId || auth.currentUser?.uid;
+    if (!uid || !notificationId) return;
+    await updateDoc(doc(db, 'users', uid, 'notifications', notificationId), { read: true });
+  },
+
+  async markAllNotificationsRead(userId: string): Promise<void> {
+    if (!userId) return;
+    const snap = await getDocs(
+      query(
+        collection(db, 'users', userId, 'notifications'),
+        where('read', '==', false),
+        limit(100)
+      )
+    );
+    if (snap.empty) return;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.update(d.ref, { read: true }));
+    await batch.commit();
+  },
+
+  async deleteNotification(notificationId: string, userId?: string): Promise<void> {
+    const uid = userId || auth.currentUser?.uid;
+    if (!uid || !notificationId) return;
+    await deleteDoc(doc(db, 'users', uid, 'notifications', notificationId));
+  },
+
   /**
-   * Carrega imóveis de demonstração (opcional para o administrador testar o catálogo)
+   * Single authoritative alert matcher — currency-aware!
    */
-  loadDemoProperties(): void {
-    const demo: Property[] = [
-      {
-        id: 'prop-demo-1',
-        code: 'AP-1001',
-        title: 'Vivenda V4 Moderna com Piscina no Talatona',
-        dealType: 'venda',
-        category: 'casas-t4',
-        categoryName: 'Casas T4',
-        price: 250000000,
-        currency: 'AOA',
-        isNegotiable: true,
-        province: 'Luanda',
-        municipality: 'Talatona',
-        neighborhood: 'Condomínio Palmeiras',
-        addressReference: 'Próximo ao Belas Shopping',
-        area: 450,
-        bedrooms: 4,
-        bathrooms: 5,
-        parkingSpaces: 3,
-        condition: 'novo',
-        status: 'disponivel',
-        isFeatured: true,
-        features: ['Piscina Privada', 'Gerador Elétrico / PT Próprio', 'Segurança 24h / Guarita', 'Cozinha Equipada', 'Ar Condicionado'],
-        description: 'Magnífica vivenda V4 em condomínio fechado de alto padrão no Talatona. Acabamentos modernos, suíte master com closet, área de lazer privativa com churrasqueira e piscina.',
-        images: [
-          'https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=1200&q=80',
-          'https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1200&q=80',
-          'https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&fit=crop&w=1200&q=80',
-        ],
-        videoUrl: null,
-        hasVideo: false,
-        viewsCount: 142,
-        publishedBy: 'A.PANZO Imobiliária',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-      {
-        id: 'prop-demo-2',
-        code: 'AP-1002',
-        title: 'Apartamento T3 com Vista Mar na Marginal de Luanda',
-        dealType: 'arrendamento',
-        category: 'apartamentos',
-        categoryName: 'Apartamentos',
-        price: 1800000,
-        currency: 'AOA',
-        isNegotiable: false,
-        province: 'Luanda',
-        municipality: 'Luanda (Ingombota)',
-        neighborhood: 'Marginal',
-        addressReference: 'Edifício Panorâmico Baía',
-        area: 185,
-        bedrooms: 3,
-        bathrooms: 3,
-        parkingSpaces: 2,
-        condition: 'novo',
-        status: 'disponivel',
-        isFeatured: true,
-        features: ['Varanda com Vista', 'Segurança 24h / Guarita', 'Ar Condicionado', 'Mobilado', 'Garagem Coberta'],
-        description: 'Excelente apartamento T3 totalmente mobilado e equipado na Marginal de Luanda. Varanda panorâmica com vista deslumbrante sobre a Baía de Luanda.',
-        images: [
-          'https://images.unsplash.com/photo-1545324418-cc1a3fa10c00?auto=format&fit=crop&w=1200&q=80',
-          'https://images.unsplash.com/photo-1512917774080-9991f1c4c750?auto=format&fit=crop&w=1200&q=80',
-        ],
-        videoUrl: null,
-        hasVideo: false,
-        viewsCount: 98,
-        publishedBy: 'A.PANZO Imobiliária',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      },
-    ];
-    notifyProperties(demo);
+  matchesAlert(property: Property, alert: PropertyAlert): boolean {
+    if (!alert.active) return false;
+    if (alert.dealType !== 'todos' && property.dealType !== alert.dealType) return false;
+    if (alert.category && alert.category !== 'todos' && alert.category !== 'todas') {
+      if (property.category !== alert.category && property.categorySlug !== alert.category) {
+        return false;
+      }
+    }
+    if (
+      alert.province &&
+      alert.province !== 'todas' &&
+      property.province.toLowerCase() !== alert.province.toLowerCase()
+    ) {
+      return false;
+    }
+    if (
+      alert.municipality &&
+      alert.municipality !== 'todos' &&
+      property.municipality.toLowerCase() !== alert.municipality.toLowerCase()
+    ) {
+      return false;
+    }
+    if (alert.bedrooms && alert.bedrooms !== 'todos') {
+      if (alert.bedrooms === '5+') {
+        if (property.bedrooms < 5) return false;
+      } else if (property.bedrooms !== Number(alert.bedrooms)) {
+        return false;
+      }
+    }
+    const hasMin = alert.minPrice !== '' && alert.minPrice !== undefined && alert.minPrice !== null;
+    const hasMax = alert.maxPrice !== '' && alert.maxPrice !== undefined && alert.maxPrice !== null;
+    if (hasMin || hasMax) {
+      const alertCurr = alert.currency || 'AOA';
+      if (property.currency !== alertCurr) return false;
+      if (hasMin && property.price < Number(alert.minPrice)) return false;
+      if (hasMax && property.price > Number(alert.maxPrice)) return false;
+    }
+    if (alert.keyword && alert.keyword.trim()) {
+      const kw = alert.keyword.toLowerCase().trim();
+      const hay = `${property.title} ${property.neighborhood} ${property.municipality} ${property.description} ${property.code}`.toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  },
+
+  // ==========================================
+  // 10. AUDIT LOGS (Immutable append-only)
+  // ==========================================
+  async logAuditAction(params: {
+    action: string;
+    targetType: AuditLog['targetType'];
+    targetId: string;
+    summary: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<void> {
+    const user = auth.currentUser;
+    if (!user || user.isAnonymous) return;
+    try {
+      await addDoc(collection(db, 'auditLogs'), {
+        actorUid: user.uid,
+        actorRole: 'admin',
+        action: sanitizeText(params.action),
+        targetType: params.targetType,
+        targetId: sanitizeText(params.targetId),
+        summary: sanitizeText(params.summary),
+        metadata: params.metadata || {},
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // Never break primary flow if audit write fails
+    }
+  },
+
+  async getAuditLogs(limitCount = 50): Promise<AuditLog[]> {
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(limitCount))
+      );
+      return snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          actorUid: String(data.actorUid || ''),
+          actorRole: String(data.actorRole || ''),
+          action: String(data.action || ''),
+          targetType: (data.targetType as AuditLog['targetType']) || 'property',
+          targetId: String(data.targetId || ''),
+          summary: String(data.summary || ''),
+          metadata: (data.metadata as Record<string, unknown>) || undefined,
+          createdAt: timestampToIso(data.createdAt),
+        };
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'auditLogs');
+    }
+  },
+
+  // ==========================================
+  // 11. BACKUP EXPORT (Complete local keys)
+  // ==========================================
+  exportDatabaseBackup(): void {
+    downloadLocalBackupJson();
   },
 };
-
-export default dbService;

@@ -27,12 +27,13 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useFavoritesAndAlerts } from '../context/FavoritesAndAlertsContext';
-import { Property, Category, LocationConfig, DealType, PropertyCondition } from '../types';
+import { Property, Category, LocationConfig, DealType, MediaItem, CurrencyCode, PropertyCondition, PropertyStatus } from '../types';
 import { dbService } from '../lib/dbService';
-import { processVideoFile } from '../lib/mediaUtils';
 import { formatKzPrice } from '../lib/formatters';
 import { COMMON_FEATURES_LIST } from '../lib/defaultData';
 import { sanitizeText, sanitizeNumber } from '../lib/sanitizer';
+import { isAllowedVideoUrl } from '../lib/videoUtils';
+import { startPresenceTracking } from '../lib/rtdbService';
 
 interface PartnerPortalProps {
   onBackToHome: () => void;
@@ -51,12 +52,14 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   onSelectProperty,
   onOpenAuth,
 }) => {
-  const { currentUser, isPartner, partnerProfile, registerPartner } = useAuth();
+  const { currentUser, isPartner, isPartnerPending, partnerProfile, registerPartner, resendVerificationEmail } = useAuth();
   const { favoriteIds, toggleFavorite } = useFavoritesAndAlerts();
 
   const [activeTab, setActiveTab] = useState<'listings' | 'favorites' | 'profile'>(
     isPartner ? 'listings' : 'profile'
   );
+  const [noticeBanner, setNoticeBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [verificationSent, setVerificationSent] = useState(false);
 
   // Registration Form State
   const [companyName, setCompanyName] = useState('');
@@ -72,75 +75,117 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   const [regSuccess, setRegSuccess] = useState<string | null>(null);
   const [isSubmittingReg, setIsSubmittingReg] = useState(false);
 
+  // Sync email & active tab when auth/partner status changes
+  React.useEffect(() => {
+    if (currentUser?.email && !partnerEmail) {
+      setPartnerEmail(currentUser.email);
+    }
+    if (isPartner && activeTab === 'profile' && !regSuccess) {
+      setActiveTab('listings');
+    }
+  }, [currentUser?.email, isPartner]);
+
+  React.useEffect(() => {
+    if (!currentUser || currentUser.isAnonymous) return;
+    return startPresenceTracking(currentUser.uid, { displayName: partnerProfile?.companyName || currentUser.displayName || undefined });
+  }, [currentUser, partnerProfile?.companyName]);
+
   // Property Editor Modal State (Partner)
   const [isPropertyModalOpen, setIsPropertyModalOpen] = useState(false);
   const [editingPropertyId, setEditingPropertyId] = useState<string | null>(null);
+  const [draftPropertyId, setDraftPropertyId] = useState<string>('');
   const [propTitle, setPropTitle] = useState('');
   const [propCode, setPropCode] = useState('');
   const [propDealType, setPropDealType] = useState<DealType>('venda');
-  const [propCategory, setPropCategory] = useState(categories[0]?.slug || 'apartamento');
+  const [propCategory, setPropCategory] = useState(categories[0]?.slug || 'apartamentos');
   const [propPrice, setPropPrice] = useState<number | ''>('');
+  const [propCurrency, setPropCurrency] = useState<CurrencyCode>('AOA');
+  const [propNegotiable, setPropNegotiable] = useState<boolean>(true);
+  const [propCondition, setPropCondition] = useState<PropertyCondition>('usado');
+  const [propStatus, setPropStatus] = useState<PropertyStatus>('disponivel');
   const [propProvince, setPropProvince] = useState(locations[0]?.province || 'Luanda');
   const [propMunicipality, setPropMunicipality] = useState('');
   const [propNeighborhood, setPropNeighborhood] = useState('');
+  const [propAddressReference, setPropAddressReference] = useState('');
   const [propBedrooms, setPropBedrooms] = useState<number>(3);
   const [propBathrooms, setPropBathrooms] = useState<number>(2);
+  const [propParking, setPropParking] = useState<number>(1);
   const [propArea, setPropArea] = useState<number | ''>(120);
   const [propDescription, setPropDescription] = useState('');
   const [propFeatures, setPropFeatures] = useState<string[]>([]);
   const [propImages, setPropImages] = useState<string[]>([]);
+  const [propMedia, setPropMedia] = useState<MediaItem[]>([]);
   const [propVideoUrl, setPropVideoUrl] = useState('');
   const [isProcessingPhotos, setIsProcessingPhotos] = useState(false);
-  const [isProcessingVideo, setIsProcessingVideo] = useState(false);
   const [photoUploadProgress, setPhotoUploadProgress] = useState<string | null>(null);
-  const [videoProcessingProgress, setVideoProcessingProgress] = useState<string | null>(null);
   const [photoUploadPercent, setPhotoUploadPercent] = useState<number>(0);
-  const [videoProcessingPercent, setVideoProcessingPercent] = useState<number>(0);
   const [propSaveError, setPropSaveError] = useState<string | null>(null);
   const [isSavingProp, setIsSavingProp] = useState(false);
   const partnerFileInputRef = useRef<HTMLInputElement>(null);
 
-  // Partner's own properties
+  // Partner's own properties (ownerUid / partnerId / legacy publishedBy)
   const myProperties = useMemo(() => {
     if (!currentUser) return [];
     return (catalogProperties || []).filter(
       (p) =>
+        p.ownerUid === currentUser.uid ||
+        p.partnerId === currentUser.uid ||
         p.publishedBy === currentUser.uid ||
-        (partnerProfile && p.publishedBy === partnerProfile.id)
+        (partnerProfile && (p.partnerId === partnerProfile.id || p.publishedBy === partnerProfile.id))
     );
   }, [catalogProperties, currentUser, partnerProfile]);
 
-  // Favorited properties from general catalog
   const myFavoritedProperties = useMemo(() => {
     return (catalogProperties || []).filter((p) => favoriteIds.includes(p.id));
   }, [catalogProperties, favoriteIds]);
 
-  // Municipalities for selected province in property form
   const selectedLocation = locations.find((l) => l.province === propProvince);
   const availableMunicipalities = selectedLocation ? selectedLocation.municipalities : [];
 
-  // Handle native multiple photo upload from gallery for partner (15+ photos)
   const handlePartnerPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
+    const targetId = editingPropertyId || draftPropertyId || `prop_${Date.now()}`;
+    if (!editingPropertyId && !draftPropertyId) setDraftPropertyId(targetId);
+
     setIsProcessingPhotos(true);
-    setPhotoUploadProgress(`A carregar ${files.length} fotografia(s)...`);
+    setPhotoUploadProgress(`A enviar ${files.length} fotografia(s) para Cloudflare R2...`);
     setPhotoUploadPercent(0);
     setPropSaveError(null);
 
     try {
-      const uploadedUrls = await dbService.uploadBatchPropertyImages(
+      const { uploaded, failed } = await dbService.uploadBatchPropertyImages(
         files,
+        targetId,
+        propImages.length,
         (progress) => {
-          setPhotoUploadProgress(progress.message);
+          setPhotoUploadProgress(
+            `Foto ${progress.index + 1}/${progress.total}: ${
+              progress.status === 'compressing'
+                ? 'a otimizar WebP...'
+                : progress.status === 'uploading'
+                ? 'a enviar para R2...'
+                : progress.status === 'done'
+                ? 'enviada!'
+                : progress.status === 'error'
+                ? 'falhou'
+                : 'a preparar...'
+            }`
+          );
           setPhotoUploadPercent(progress.percent);
         }
       );
-      setPropImages((prev) => [...prev, ...uploadedUrls]);
-    } catch (err: any) {
-      console.error('Erro ao enviar fotografias do parceiro:', err);
-      setPropSaveError(err.message || 'Falha ao processar imagens selecionadas.');
+
+      if (uploaded.length > 0) {
+        setPropMedia((prev) => [...prev, ...uploaded]);
+        setPropImages((prev) => [...prev, ...uploaded.map((m) => m.url)]);
+      }
+      if (failed.length > 0) {
+        setPropSaveError(failed.map((f) => `${f.fileName}: ${f.error}`).join(' | '));
+      }
+    } catch (err: unknown) {
+      setPropSaveError(err instanceof Error ? err.message : 'Falha ao enviar imagens para o R2.');
     } finally {
       setIsProcessingPhotos(false);
       setPhotoUploadProgress(null);
@@ -150,6 +195,7 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
 
   const handleRemovePartnerPhoto = (index: number) => {
     setPropImages((prev) => prev.filter((_, idx) => idx !== index));
+    setPropMedia((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
@@ -180,64 +226,98 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
         municipality: partnerMunicipality,
         validationDocuments: validationDocs || 'Alvará Comercial / Licença em tramitação',
       });
-      setRegSuccess('Adesão de parceiro concluída com sucesso! Agora pode gerir os seus imóveis.');
-      setActiveTab('listings');
-    } catch (err: any) {
-      setRegError(err.message || 'Falha ao registar parceiro.');
+      setRegSuccess(
+        'Candidatura enviada com sucesso! O seu perfil encontra-se pendente de aprovação pela administração A.PANZO.'
+      );
+    } catch (err: unknown) {
+      setRegError(err instanceof Error ? err.message : 'Falha ao registar parceiro.');
     } finally {
       setIsSubmittingReg(false);
     }
   };
 
   const openNewPropertyModal = () => {
+    if (!isPartner) {
+      setNoticeBanner({
+        type: 'info',
+        text: 'A sua conta de parceiro precisa estar aprovada pela administração para publicar imóveis.',
+      });
+      return;
+    }
+    const tempId = `prop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     setEditingPropertyId(null);
+    setDraftPropertyId(tempId);
     setPropTitle('');
-    setPropCode(`PAR-${Math.floor(1000 + Math.random() * 9000)}`);
+    setPropCode(`APZ-${Math.floor(1000 + Math.random() * 9000)}`);
     setPropDealType('venda');
-    setPropCategory(categories[0]?.slug || 'apartamento');
+    setPropCategory(categories[0]?.slug || 'apartamentos');
     setPropPrice('');
+    setPropCurrency('AOA');
+    setPropNegotiable(true);
+    setPropCondition('usado');
+    setPropStatus('disponivel');
     setPropProvince(locations[0]?.province || 'Luanda');
     setPropMunicipality('');
     setPropNeighborhood('');
+    setPropAddressReference('');
     setPropBedrooms(3);
     setPropBathrooms(2);
+    setPropParking(1);
     setPropArea(120);
     setPropDescription('');
     setPropFeatures(['Água da Rede Pública', 'Gerador Elétrico / PT Próprio', 'Segurança 24h / Guarita']);
     setPropImages([]);
+    setPropMedia([]);
+    setPropVideoUrl('');
     setPropSaveError(null);
     setIsPropertyModalOpen(true);
   };
 
   const openEditPropertyModal = (p: Property) => {
-    // Security verification: Partners can ONLY edit their own properties
-    if (p.publishedBy !== currentUser?.uid && (!partnerProfile || p.publishedBy !== partnerProfile.id)) {
-      alert('Acesso negado: Você só pode editar os seus próprios imóveis.');
+    const isOwner =
+      p.ownerUid === currentUser?.uid ||
+      p.partnerId === currentUser?.uid ||
+      p.publishedBy === currentUser?.uid ||
+      (partnerProfile && (p.partnerId === partnerProfile.id || p.publishedBy === partnerProfile.id));
+    if (!isOwner) {
+      setNoticeBanner({ type: 'error', text: 'Acesso negado: só pode editar os seus próprios imóveis.' });
       return;
     }
 
     setEditingPropertyId(p.id);
+    setDraftPropertyId(p.id);
     setPropTitle(p.title);
     setPropCode(p.code);
     setPropDealType(p.dealType);
     setPropCategory(p.category);
     setPropPrice(p.price);
+    setPropCurrency(p.currency || 'AOA');
+    setPropNegotiable(Boolean(p.isNegotiable));
+    setPropCondition(p.condition || 'usado');
+    setPropStatus(p.status || 'disponivel');
     setPropProvince(p.province);
     setPropMunicipality(p.municipality || '');
     setPropNeighborhood(p.neighborhood || '');
+    setPropAddressReference(p.addressReference || '');
     setPropBedrooms(p.bedrooms || 0);
     setPropBathrooms(p.bathrooms || 0);
+    setPropParking(p.parkingSpaces ?? p.parking ?? 0);
     setPropArea(p.area || 0);
     setPropDescription(p.description || '');
     setPropFeatures(p.features || []);
     setPropImages(p.images && p.images.length > 0 ? p.images : []);
+    setPropMedia(p.media || []);
+    setPropVideoUrl(p.videoUrl || '');
     setPropSaveError(null);
     setIsPropertyModalOpen(true);
   };
 
   const handleSaveProperty = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser) return;
+    if (!currentUser || !isPartner) {
+      setPropSaveError('Apenas parceiros aprovados podem publicar imóveis.');
+      return;
+    }
     setPropSaveError(null);
 
     const cleanTitle = sanitizeText(propTitle);
@@ -249,49 +329,61 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
       setPropSaveError('Por favor informe um preço válido.');
       return;
     }
-
     if (propImages.length === 0) {
-      setPropSaveError('Por favor adicione pelo menos 1 fotografia do imóvel diretamente da sua galeria.');
+      setPropSaveError('Adicione pelo menos 1 fotografia válida (enviada para Cloudflare R2).');
+      return;
+    }
+    if (propVideoUrl.trim() && !isAllowedVideoUrl(propVideoUrl)) {
+      setPropSaveError('Link de vídeo inválido. Utilize apenas HTTPS do YouTube, Vimeo ou MP4/WebM.');
       return;
     }
 
     const matchedCat = categories.find((c) => c.slug === propCategory);
+    const targetId = editingPropertyId || draftPropertyId || undefined;
 
     setIsSavingProp(true);
     try {
-      const propData: Property = {
-        id: editingPropertyId || `prop_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        title: cleanTitle,
-        code: propCode.trim() || `PAR-${Date.now().toString().slice(-4)}`,
-        dealType: propDealType,
-        category: propCategory,
-        categoryName: matchedCat ? matchedCat.name : propCategory,
-        price: Number(propPrice),
-        currency: 'AOA',
-        isNegotiable: true,
-        province: propProvince,
-        municipality: propMunicipality || 'Luanda',
-        neighborhood: sanitizeText(propNeighborhood) || 'Talatona',
-        area: sanitizeNumber(propArea, 100),
-        bedrooms: sanitizeNumber(propBedrooms, 0),
-        bathrooms: sanitizeNumber(propBathrooms, 0),
-        parkingSpaces: 2,
-        features: propFeatures,
-        description: sanitizeText(propDescription),
-        condition: 'usado',
-        status: 'disponivel',
-        // RESTRICTION: Partners CANNOT highlight (isFeatured) properties!
-        isFeatured: false,
-        images: propImages,
-        createdAt: editingPropertyId ? (catalogProperties.find((p) => p.id === editingPropertyId)?.createdAt || new Date().toISOString()) : new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        publishedBy: currentUser.uid,
-      };
-
-      await dbService.saveProperty(propData);
+      await dbService.saveProperty(
+        {
+          title: cleanTitle,
+          code: propCode.trim() || `APZ-${Date.now().toString().slice(-4)}`,
+          dealType: propDealType,
+          category: propCategory,
+          categorySlug: propCategory,
+          categoryName: matchedCat ? matchedCat.name : propCategory,
+          price: Number(propPrice),
+          currency: propCurrency,
+          isNegotiable: propNegotiable,
+          province: propProvince,
+          municipality: propMunicipality || 'Luanda',
+          neighborhood: sanitizeText(propNeighborhood),
+          addressReference: sanitizeText(propAddressReference),
+          area: sanitizeNumber(propArea, 0),
+          bedrooms: sanitizeNumber(propBedrooms, 0),
+          bathrooms: sanitizeNumber(propBathrooms, 0),
+          parkingSpaces: sanitizeNumber(propParking, 0),
+          features: propFeatures,
+          description: sanitizeText(propDescription),
+          condition: propCondition,
+          status: propStatus,
+          isFeatured: false,
+          featured: false,
+          images: propImages,
+          media: propMedia,
+          videoUrl: propVideoUrl.trim() || null,
+          hasVideo: Boolean(propVideoUrl.trim()),
+          ownerUid: currentUser.uid,
+          partnerId: partnerProfile?.id || currentUser.uid,
+          partnerCompanyName: partnerProfile?.companyName || '',
+          publishedBy: currentUser.uid,
+          publishedByName: partnerProfile?.companyName || currentUser.displayName || '',
+        },
+        targetId
+      );
       setIsPropertyModalOpen(false);
-    } catch (err: any) {
-      setPropSaveError(err.message || 'Erro ao gravar o imóvel.');
+      setNoticeBanner({ type: 'success', text: 'Imóvel gravado com sucesso.' });
+    } catch (err: unknown) {
+      setPropSaveError(err instanceof Error ? err.message : 'Erro ao gravar o imóvel.');
     } finally {
       setIsSavingProp(false);
     }
@@ -300,17 +392,24 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
   const handleDeleteProperty = async (propId: string) => {
     const target = catalogProperties.find((p) => p.id === propId);
     if (!target) return;
-    if (target.publishedBy !== currentUser?.uid && (!partnerProfile || target.publishedBy !== partnerProfile.id)) {
-      alert('Acesso negado: Você só pode excluir os seus próprios imóveis.');
+    const isOwner =
+      target.ownerUid === currentUser?.uid ||
+      target.partnerId === currentUser?.uid ||
+      target.publishedBy === currentUser?.uid ||
+      (partnerProfile && (target.partnerId === partnerProfile.id || target.publishedBy === partnerProfile.id));
+    if (!isOwner) {
+      setNoticeBanner({ type: 'error', text: 'Acesso negado: só pode excluir os seus próprios imóveis.' });
       return;
     }
 
-    if (window.confirm(`Tem a certeza que deseja eliminar o imóvel "${target.title}"?`)) {
-      try {
-        await dbService.deleteProperty(propId);
-      } catch (err) {
-        alert('Erro ao eliminar imóvel.');
-      }
+    try {
+      await dbService.deleteProperty(propId);
+      setNoticeBanner({ type: 'success', text: `Imóvel "${target.title}" removido.` });
+    } catch (err) {
+      setNoticeBanner({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao eliminar imóvel.',
+      });
     }
   };
 
@@ -324,6 +423,60 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-50 text-slate-900 pb-16">
+      {noticeBanner && (
+        <div
+          className={`max-w-7xl mx-auto mt-4 px-4 sm:px-6`}
+        >
+          <div
+            className={`p-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 border ${
+              noticeBanner.type === 'error'
+                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : noticeBanner.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-blue-50 border-blue-200 text-blue-800'
+            }`}
+          >
+            <span>{noticeBanner.text}</span>
+            <button
+              type="button"
+              onClick={() => setNoticeBanner(null)}
+              className="p-1 opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isPartnerPending && (
+        <div className="max-w-7xl mx-auto mt-4 px-4 sm:px-6">
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
+            <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>Conta pendente de aprovação:</strong> A sua candidatura foi recebida e aguarda validação pela administração A.PANZO. A publicação de imóveis será libertada assim que o perfil for aprovado.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {currentUser && !currentUser.isAnonymous && !currentUser.emailVerified && (
+        <div className="max-w-7xl mx-auto mt-4 px-4 sm:px-6">
+          <div className="p-3 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-xs flex items-center justify-between gap-2">
+            <span>Confirme o seu e-mail ({currentUser.email}) para maior segurança da conta parceira.</span>
+            <button
+              type="button"
+              onClick={async () => {
+                await resendVerificationEmail();
+                setVerificationSent(true);
+              }}
+              className="font-bold text-[#0052A5] hover:underline shrink-0 cursor-pointer"
+            >
+              {verificationSent ? 'Reenviado!' : 'Reenviar link'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Top Banner / Breadcrumb */}
       <div className="w-full bg-[#001F3F] text-white border-b border-[#003366] py-8 sm:py-10">
         <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -625,18 +778,15 @@ export const PartnerPortal: React.FC<PartnerPortalProps> = ({
                         <span>Ver Detalhes</span>
                       </button>
 
-                      <a
-                        href={`https://wa.me/244925883080?text=${encodeURIComponent(
-                          `Olá A.PANZO! Tenho interesse no imóvel ${p.title} (Código: ${p.code})`
-                        )}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-2 rounded-lg text-emerald-600 hover:bg-emerald-50 text-xs font-bold flex items-center gap-1"
-                        title="Conversar no WhatsApp"
+                      <button
+                        type="button"
+                        onClick={() => onSelectProperty(p)}
+                        className="p-2 rounded-lg text-emerald-600 hover:bg-emerald-50 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                        title="Contactar via imóvel"
                       >
                         <MessageCircle className="w-4 h-4" />
-                        <span>WhatsApp</span>
-                      </a>
+                        <span>Contactar</span>
+                      </button>
                     </div>
                   </div>
                 ))}

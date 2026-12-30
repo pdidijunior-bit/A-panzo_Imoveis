@@ -1,0 +1,56 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "presence": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || auth.token.admin === true)",
+        "connections": {
+          "$connId": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "newData.val() === true || !newData.exists()"
+          }
+        },
+        "state": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.val() === 'online' || newData.val() === 'offline'"
+        },
+        "lastSeen": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isNumber()"
+        }
+      }
+    },
+    "typing": {
+      "$conversationId": {
+        ".read": "auth != null",
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "!newData.exists() || (newData.hasChildren(['typing', 'updatedAt']) && newData.child('typing').isBoolean() && newData.child('updatedAt').isNumber())"
+        }
+      }
+    },
+    "liveSupport": {
+      "status": {
+        ".read": true,
+        ".write": "auth != null && auth.token.admin === true && (auth.token.adminRole === 'super' || auth.token.adminRole === 'editor' || !auth.token.adminRole)",
+        ".validate": "!newData.exists() || (newData.child('agentsOnline').isBoolean() && newData.child('updatedAt').isNumber())"
+      },
+      "agents": {
+        ".read": "auth != null && auth.token.admin === true",
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid && auth.token.admin === true",
+          ".validate": "!newData.exists() || (newData.child('online').isBoolean() && newData.child('lastSeen').isNumber())"
+        }
+      },
+      "queue": {
+        ".read": "auth != null && auth.token.admin === true",
+        "$uid": {
+          ".read": "auth != null && (auth.uid === $uid || auth.token.admin === true)",
+          ".write": "auth != null && (auth.uid === $uid || auth.token.admin === true)",
+          ".validate": "!newData.exists() || (newData.hasChildren(['conversationId', 'createdAt']) && newData.child('conversationId').isString() && newData.child('createdAt').isNumber())"
+        }
+      }
+    }
+  }
+}
